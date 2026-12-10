@@ -84,6 +84,7 @@ import {
 import { MEDIA_CATEGORIES } from '../constants/categories';
 import { formatSeconds, resolveSoundCloudStream } from '../services/api';
 import {
+  formatVideoQualityLabel,
   getYoutubeAudioHlsUrl,
   getYoutubeAudioStreamUrl,
   getYoutubeVideoHlsUrl,
@@ -387,6 +388,23 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [hardwareNotice, setHardwareNotice] = useState<string | null>(null);
   const [confirmClearHistory, setConfirmClearHistory] = useState<boolean>(false);
   const [showScalePopover, setShowScalePopover] = useState<boolean>(false);
+  const [showQualityMenu, setShowQualityMenu] = useState<boolean>(false);
+  const [videoQualityLevels, setVideoQualityLevels] = useState<
+    Array<{ index: number; height: number; label: string; bitrateKbps: number }>
+  >([]);
+  const [activeVideoHeight, setActiveVideoHeight] = useState<number>(0);
+  const [preferredVideoQuality, setPreferredVideoQuality] = useState<'auto' | number>(() => {
+    try {
+      const saved = localStorage.getItem('carhub_yt_video_quality_v1');
+      if (saved && saved !== 'auto') {
+        const n = Number(saved);
+        if (Number.isFinite(n) && n >= 360 && n <= 4320) return n;
+      }
+    } catch {}
+    return 'auto';
+  });
+  const preferredVideoQualityRef = useRef<'auto' | number>(preferredVideoQuality);
+  preferredVideoQualityRef.current = preferredVideoQuality;
   const [showAppLauncher, setShowAppLauncher] = useState<boolean>(false);
   const [isDockCollapsed, setIsDockCollapsed] = useState<boolean>(false);
   // Vị trí thanh điều hướng (KHÔNG đè nội dung & né 100% menu trái cố định của CarPlay!):
@@ -1356,9 +1374,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       };
     }
 
-    // 3. NGUỒN YOUTUBE CHẾ ĐỘ VIDEO (Note 8 HomeServer 720p H.264 + AAC Adaptive HLS, 0% iframe, 0% quảng cáo)
+    // 3. NGUỒN YOUTUBE CHẾ ĐỘ VIDEO (Note 8 HomeServer Adaptive HLS: 360p -> 720p -> 1080p -> 2K -> 4K, 0% iframe)
     teardownAudio();
     teardownYoutubeVideo();
+    setVideoQualityLevels([]);
+    setActiveVideoHeight(0);
+    setShowQualityMenu(false);
     const video = ytVideoRef.current;
     if (!video) {
       startYoutubeAudio();
@@ -1367,7 +1388,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       };
     }
     ytVideoActiveRef.current = true;
-    const masterUrl = getYoutubeVideoHlsUrl(streamData.id, 720);
+    const nativeMax =
+      preferredVideoQualityRef.current === 'auto' ? 2160 : preferredVideoQualityRef.current;
+    const masterUrl = getYoutubeVideoHlsUrl(streamData.id, 2160);
     const canPlayNativeVideoHls =
       video.canPlayType('application/vnd.apple.mpegurl') !== '' ||
       video.canPlayType('application/x-mpegURL') !== '';
@@ -1379,7 +1402,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
 
     if (canPlayNativeVideoHls) {
-      video.src = masterUrl;
+      video.src = getYoutubeVideoHlsUrl(streamData.id, nativeMax);
       video.load();
       applyHandoffAndPlay(video);
     } else {
@@ -1391,20 +1414,71 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             const hls = new Hls({
               maxBufferLength: 25,
               maxMaxBufferLength: 60,
-              capLevelToPlayerSize: true,
+              capLevelToPlayerSize: false,
+              abrEwmaDefaultEstimate: 8_000_000,
+              abrBandWidthFactor: 0.9,
+              abrBandWidthUpFactor: 0.8,
+              startLevel: -1,
               startPosition: handoff?.time && handoff.time > 0.25 ? handoff.time : -1,
             });
             ytVideoHlsRef.current = hls;
+            let codecFallbackApplied = false;
             hls.loadSource(masterUrl);
             hls.attachMedia(video);
-            hls.on(Hls.Events.MANIFEST_PARSED, () => {
-              if (!controller.signal.aborted) applyHandoffAndPlay(video);
+            hls.on(Hls.Events.MANIFEST_PARSED, (_ev: any, parsed: any) => {
+              if (controller.signal.aborted) return;
+              const rawLevels: any[] = Array.isArray(parsed?.levels) ? parsed.levels : hls.levels || [];
+              // Deduplicate levels by height for clean UI menu (preferring the active codec family or highest bitrate)
+              const byH = new Map<number, { index: number; height: number; label: string; bitrateKbps: number }>();
+              rawLevels.forEach((lvl: any, idx: number) => {
+                const h = Number(lvl?.height || 0);
+                if (h < 240) return;
+                const kbps = Math.round(Number(lvl?.bitrate || 0) / 1000);
+                const prev = byH.get(h);
+                if (!prev) {
+                  byH.set(h, { index: idx, height: h, label: formatVideoQualityLabel(h), bitrateKbps: kbps });
+                }
+              });
+              const mapped = Array.from(byH.values()).sort((a, b) => b.height - a.height);
+              setVideoQualityLevels(mapped);
+
+              const pref = preferredVideoQualityRef.current;
+              if (pref !== 'auto' && mapped.length > 0) {
+                const match =
+                  mapped.find((l) => l.height <= pref) || mapped[mapped.length - 1];
+                if (match) hls.currentLevel = match.index;
+              } else {
+                hls.currentLevel = -1;
+              }
+              applyHandoffAndPlay(video);
+            });
+            hls.on(Hls.Events.LEVEL_SWITCHED, (_ev: any, data: any) => {
+              if (controller.signal.aborted) return;
+              const lvl = hls.levels?.[data?.level];
+              if (lvl?.height) setActiveVideoHeight(Number(lvl.height));
             });
             hls.on(Hls.Events.ERROR, (_ev: any, data: any) => {
               if (!data?.fatal || controller.signal.aborted) return;
               if (data.type === Hls.ErrorTypes.NETWORK_ERROR && data.response?.code === 404) {
                 fallbackVideoToAudio();
               } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+                // Nếu phần cứng xe không giải mã được VP9 2K/4K -> hạ trần tự động về 1080p H.264 trước khi fallback audio!
+                if (!codecFallbackApplied && Array.isArray(hls.levels) && hls.levels.length > 1) {
+                  const maxH264Idx = hls.levels.reduce(
+                    (best: number, lv: any, idx: number) =>
+                      Number(lv?.height || 0) <= 1080 ? idx : best,
+                    0
+                  );
+                  if (hls.currentLevel > maxH264Idx || hls.loadLevel > maxH264Idx) {
+                    codecFallbackApplied = true;
+                    hls.autoLevelCapping = maxH264Idx;
+                    hls.currentLevel = maxH264Idx;
+                    try {
+                      hls.recoverMediaError();
+                      return;
+                    } catch {}
+                  }
+                }
                 try {
                   hls.recoverMediaError();
                 } catch {
@@ -1447,6 +1521,60 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       if (errorSkipTimerRef.current) window.clearTimeout(errorSkipTimerRef.current);
     };
   }, [teardownAudio, teardownYoutubeVideo]);
+
+  const handleSelectVideoQuality = useCallback(
+    (choice: 'auto' | number) => {
+      setPreferredVideoQuality(choice);
+      preferredVideoQualityRef.current = choice;
+      setShowQualityMenu(false);
+      try {
+        localStorage.setItem('carhub_yt_video_quality_v1', String(choice));
+      } catch {}
+
+      const hls = ytVideoHlsRef.current;
+      if (hls) {
+        if (choice === 'auto') {
+          hls.autoLevelCapping = -1;
+          hls.currentLevel = -1;
+          showToast('⚡ Chất lượng Video: Tự động theo tốc độ mạng (tới 4K)');
+        } else {
+          const match =
+            videoQualityLevels.find((l) => l.height <= choice) ||
+            videoQualityLevels[videoQualityLevels.length - 1];
+          if (match) {
+            hls.autoLevelCapping = -1;
+            hls.currentLevel = match.index;
+            setActiveVideoHeight(match.height);
+            showToast(`🎬 Đã chọn chất lượng ${match.label}`);
+          }
+        }
+        return;
+      }
+
+      // iOS Safari native HLS: reload cleanly at the exact current second with new ?max= cap
+      const video = ytVideoRef.current;
+      if (video && ytVideoActiveRef.current && !isSoundCloudTrackRef.current) {
+        const curT = isFinite(video.currentTime) ? video.currentTime : currentTimeRef.current;
+        const wasPlaying = !video.paused;
+        const maxH = choice === 'auto' ? 2160 : choice;
+        video.src = getYoutubeVideoHlsUrl(streamData.id, maxH);
+        video.load();
+        const onMeta = () => {
+          try {
+            if (curT > 0.25) video.currentTime = curT;
+          } catch {}
+          if (wasPlaying) video.play().catch(() => {});
+        };
+        video.addEventListener('loadedmetadata', onMeta, { once: true });
+        showToast(
+          choice === 'auto'
+            ? '⚡ Chất lượng Video: Tự động theo mạng (tới 4K)'
+            : `🎬 Trần chất lượng Video: ${formatVideoQualityLabel(choice)}`
+        );
+      }
+    },
+    [videoQualityLevels, streamData.id, showToast]
+  );
 
   const handleSeekTo = useCallback(
     (val: number) => {
@@ -2896,6 +3024,98 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   </button>
                 </div>
 
+                {!isSoundCloudTrack && effectiveVideoMode && (
+                  <div className="relative shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setShowQualityMenu((prev) => !prev)}
+                      aria-label="Chọn độ phân giải Video YouTube"
+                      title="Chất lượng Video tự động theo mạng hoặc chọn thủ công tới 4K"
+                      className={`min-h-[2.65rem] short:min-h-[2.35rem] px-3 rounded-2xl border text-xs font-black flex items-center gap-1 ios-spring-fast active:scale-95 ${theme.iconBtn}`}
+                    >
+                      <span className="tabular-nums">
+                        {preferredVideoQuality === 'auto'
+                          ? activeVideoHeight > 0
+                            ? `Auto · ${formatVideoQualityLabel(activeVideoHeight)}`
+                            : 'Auto'
+                          : formatVideoQualityLabel(preferredVideoQuality)}
+                      </span>
+                      <ChevronDown className="w-3.5 h-3.5 opacity-75" />
+                    </button>
+                    {showQualityMenu && (
+                      <div
+                        className={`absolute right-0 top-[calc(100%+6px)] z-50 w-48 rounded-2xl border p-1.5 shadow-2xl ${
+                          isLightTheme
+                            ? 'bg-white border-slate-200 text-slate-900'
+                            : 'bg-slate-900/95 border-white/15 text-white backdrop-blur-xl'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleSelectVideoQuality('auto')}
+                          className={`w-full px-3 py-2 rounded-xl text-left text-xs font-extrabold flex items-center justify-between ${
+                            preferredVideoQuality === 'auto'
+                              ? isLightTheme
+                                ? 'bg-blue-600 text-white'
+                                : 'bg-sky-400 text-slate-950'
+                              : isLightTheme
+                              ? 'hover:bg-slate-100'
+                              : 'hover:bg-white/10'
+                          }`}
+                        >
+                          <span>Tự động (theo mạng)</span>
+                          {activeVideoHeight > 0 && (
+                            <span className="opacity-80">{formatVideoQualityLabel(activeVideoHeight)}</span>
+                          )}
+                        </button>
+                        {(videoQualityLevels.length > 0
+                          ? videoQualityLevels
+                          : [2160, 1440, 1080, 720, 480, 360].map((h, i) => ({
+                              index: i,
+                              height: h,
+                              label: formatVideoQualityLabel(h),
+                              bitrateKbps: 0,
+                            }))
+                        ).map((lvl) => {
+                          const active = preferredVideoQuality === lvl.height;
+                          return (
+                            <button
+                              key={lvl.height}
+                              type="button"
+                              onClick={() => handleSelectVideoQuality(lvl.height)}
+                              className={`w-full px-3 py-2 rounded-xl text-left text-xs font-bold flex items-center justify-between ${
+                                active
+                                  ? isLightTheme
+                                    ? 'bg-blue-600 text-white'
+                                    : 'bg-sky-400 text-slate-950'
+                                  : isLightTheme
+                                  ? 'hover:bg-slate-100'
+                                  : 'hover:bg-white/10'
+                              }`}
+                            >
+                              <span>
+                                {lvl.label}
+                                {lvl.height >= 2160
+                                  ? ' (Ultra HD)'
+                                  : lvl.height >= 1440
+                                  ? ' (QHD)'
+                                  : lvl.height >= 1080
+                                  ? ' (Full HD)'
+                                  : ''}
+                              </span>
+                              {lvl.bitrateKbps > 0 && (
+                                <span className="text-[10px] opacity-70 tabular-nums">
+                                  {(lvl.bitrateKbps / 1000).toFixed(1)} Mbps
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {!isSoundCloudTrack && (
                   <button
                     type="button"
@@ -3090,6 +3310,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     const v = ytVideoRef.current;
                     if (v && isFinite(v.duration) && v.duration > 0) {
                       setDuration(v.duration);
+                    }
+                    if (v && v.videoHeight > 0) {
+                      setActiveVideoHeight(v.videoHeight);
+                    }
+                  }}
+                  onResize={() => {
+                    if (!ytVideoActiveRef.current) return;
+                    const v = ytVideoRef.current;
+                    if (v && v.videoHeight > 0) {
+                      setActiveVideoHeight(v.videoHeight);
                     }
                   }}
                   onEnded={() => {
