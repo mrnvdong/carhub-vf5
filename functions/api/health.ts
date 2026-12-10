@@ -55,6 +55,7 @@ export async function onRequestGet(context: any) {
   }
 
   const checks = await Promise.all([
+    pingUpstream('note8-relay', 'https://music.nvdong.site/api/health'),
     pingUpstream('kkphim', 'https://phimapi.com/danh-sach/phim-moi-cap-nhat-v3?page=1'),
     pingUpstream('vsmov', 'https://vsmov.com/api/danh-sach/phim-moi-cap-nhat?page=1'),
     pingUpstream('cobephim', 'https://egluy2hhb21vaw5ndw9pbmhl.darkbytes.xyz/api/v1/movies/hot'),

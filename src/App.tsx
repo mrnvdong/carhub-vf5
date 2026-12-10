@@ -62,8 +62,8 @@ function buildEmbedStreamData(video: VideoItem): StreamData {
         ? 'https://a-v2.sndcdn.com/assets/images/sc-icons/ios-a62dfc8fe7.png'
         : `https://i.ytimg.com/vi/${video.id}/hqdefault.jpg`),
     duration: video.duration || 0,
-    playbackType: isSc ? 'hls' : 'embed',
-    source: isSc ? 'soundcloud' : 'youtube-embed',
+    playbackType: isSc ? 'hls' : 'direct',
+    source: isSc ? 'soundcloud' : 'youtube-homeserver',
   };
 }
 

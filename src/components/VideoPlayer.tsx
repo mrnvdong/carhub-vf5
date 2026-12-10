@@ -83,6 +83,11 @@ import {
 } from '../types';
 import { MEDIA_CATEGORIES } from '../constants/categories';
 import { formatSeconds, resolveSoundCloudStream } from '../services/api';
+import {
+  getYoutubeAudioHlsUrl,
+  getYoutubeAudioStreamUrl,
+  getYoutubeVideoHlsUrl,
+} from '../services/homeserverRelay';
 import { fetchSyncedLyrics, LyricsPreferMode, LyricsResult } from '../services/lyrics';
 import { fetchSponsorSegments, getSponsorCategoryLabel } from '../services/sponsorblock';
 import { registerMediaResumeHandler } from '../services/voiceAudio';
@@ -292,10 +297,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const cockpitNavControlsRef = useRef<CockpitNavControls | null>(null);
-  const iframeWrapperRef = useRef<HTMLDivElement>(null);
-  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const videoStageWrapperRef = useRef<HTMLDivElement>(null);
+  const ytVideoRef = useRef<HTMLVideoElement>(null);
+  const ytVideoHlsRef = useRef<any>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
-  const hlsRef = useRef<any>(null);
+  const audioHlsRef = useRef<any>(null);
   const activeLyricRef = useRef<HTMLButtonElement | null>(null);
   const lyricsContainerRef = useRef<HTMLDivElement | null>(null);
   const cockpitVideoRectRef = useRef<VideoSlotRect | null>(null);
@@ -309,20 +315,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const isSoundCloudTrackRef = useRef<boolean>(isSoundCloudTrack);
   isSoundCloudTrackRef.current = isSoundCloudTrack;
 
-  const [ytBootVideoId, setYtBootVideoId] = useState<string | null>(() =>
-    isSoundCloudTrack || isOfflineStandby ? null : streamData.id
-  );
-  const loadedVideoIdRef = useRef<string>(
-    isSoundCloudTrack || isOfflineStandby ? '' : streamData.id
-  );
-  const latestVideoIdRef = useRef<string>(
-    isSoundCloudTrack || isOfflineStandby ? '' : streamData.id
-  );
-  const iframeReadyRef = useRef<boolean>(false);
+  const activeAudioSourceRef = useRef<'soundcloud' | 'youtube' | 'none'>('none');
+  const ytVideoActiveRef = useRef<boolean>(false);
+  const ytAudioHlsFallbackTriedRef = useRef<string>('');
+  const lastTrackIdRef = useRef<string>('');
+  const modeHandoffRef = useRef<{ videoId: string; time: number; shouldPlay: boolean } | null>(null);
   const consecutiveErrorsRef = useRef<number>(0);
   const errorSkipTimerRef = useRef<number | null>(null);
   const lastManualSeekAtRef = useRef<number>(0);
-  const failSoundCloudRef = useRef<((msg: string) => void) | null>(null);
+  const failActiveTrackRef = useRef<((msg: string) => void) | null>(null);
+  const triggerYtAudioHlsFallbackRef = useRef<(() => void) | null>(null);
 
   // SponsorBlock state & anti-loop tracking
   const [sponsorSegments, setSponsorSegments] = useState<SponsorSegment[]>([]);
@@ -356,7 +358,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const isMainScrubbingRef = useRef<boolean>(false);
   const lastTouchEndAtRef = useRef<number>(0);
 
-  const [needsIframeTapHint, setNeedsIframeTapHint] = useState<boolean>(false);
   const [embedError, setEmbedError] = useState<string | null>(null);
   const [hasMountedCockpit, setHasMountedCockpit] = useState<boolean>(
     () => railSection === 'cockpit'
@@ -372,6 +373,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const newsControllerRef = useRef<NewsAudioController | null>(null);
 
   const [currentTime, setCurrentTime] = useState<number>(0);
+  const currentTimeRef = useRef<number>(0);
+  currentTimeRef.current = currentTime;
   const [dragTime, setDragTime] = useState<number | null>(null);
   const [duration, setDuration] = useState<number>(streamData.duration || 0);
 
@@ -417,6 +420,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const isVideoMode = viewMode === 'classic';
   const effectiveVideoMode = isVideoMode && !isSoundCloudTrack;
+  const effectiveVideoModeRef = useRef<boolean>(effectiveVideoMode);
+  effectiveVideoModeRef.current = effectiveVideoMode;
   const isNowPlayingView = railSection === 'nowPlaying';
   const isCockpitView = railSection === 'cockpit';
   const isTvView = railSection === 'tv';
@@ -574,10 +579,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const showVideoInCockpitRef = useRef<boolean>(showVideoInCockpit);
   showVideoInCockpitRef.current = showVideoInCockpit;
 
-  // Đồng bộ trực tiếp tọa độ <iframe> duy nhất vào khung Video 16:9 trong Cockpit (0 re-render khi kéo chia tỉ lệ!)
+  // Đồng bộ trực tiếp tọa độ khung <video> YouTube duy nhất vào ô Video 16:9 trong Cockpit (0 re-render khi kéo chia tỉ lệ!)
   const handleCockpitVideoSlotRectChange = useCallback((rect: VideoSlotRect | null) => {
     cockpitVideoRectRef.current = rect;
-    const wrapper = iframeWrapperRef.current;
+    const wrapper = videoStageWrapperRef.current;
 
     if (rect && rect.width > 40 && rect.height > 40) {
       if (wrapper && showVideoInCockpitRef.current) {
@@ -603,7 +608,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, []);
 
   useLayoutEffect(() => {
-    const wrapper = iframeWrapperRef.current;
+    const wrapper = videoStageWrapperRef.current;
     if (!wrapper) return;
 
     if (showVideoInCockpit && cockpitVideoRectRef.current) {
@@ -657,9 +662,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     customHazards
   );
 
-  // Đồng bộ tốc độ xe vào DSP Speed-Sensitive Volume
+  // Đồng bộ tốc độ xe vào DSP Speed-Sensitive Volume (áp dụng cho cả YouTube HomeServer + SoundCloud!)
   useEffect(() => {
-    updateGlobalEqSpeed(telemetry.speedKmh, [audioRef.current]);
+    updateGlobalEqSpeed(telemetry.speedKmh, [audioRef.current, ytVideoRef.current]);
   }, [telemetry.speedKmh]);
 
   // Nạp lại điểm Camera cá nhân khi App vừa đồng bộ từ mây về
@@ -713,7 +718,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const handleChangeEqSettings = useCallback((next: EqSettings) => {
     setEqSettings(next);
-    updateGlobalEqSettings(next, [audioRef.current]);
+    updateGlobalEqSettings(next, [audioRef.current, ytVideoRef.current]);
   }, []);
 
   const handleAddCustomHazard = useCallback(
@@ -820,6 +825,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   }, [clearFullscreenTimers, onChangeRailSection]);
 
+  const captureModeHandoff = useCallback(() => {
+    if (isSoundCloudTrackRef.current || isOfflineStandby) return;
+    const activeEl = ytVideoActiveRef.current ? ytVideoRef.current : audioRef.current;
+    const t = activeEl && isFinite(activeEl.currentTime) ? activeEl.currentTime : currentTimeRef.current;
+    modeHandoffRef.current = {
+      videoId: streamData.id,
+      time: t > 0.25 ? t : 0,
+      shouldPlay: isPlayingRef.current || Boolean(activeEl && !activeEl.paused),
+    };
+  }, [isOfflineStandby, streamData.id]);
+
   const handleSwitchToMusicMode = useCallback(() => {
     if (isFullscreen) {
       clearFullscreenTimers();
@@ -838,9 +854,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setCockpitNewsMode(false);
     newsControllerRef.current?.pauseNews();
     if (isVideoMode) {
+      captureModeHandoff();
       onViewModeChange('ytmusic');
     }
-  }, [isFullscreen, clearFullscreenTimers, isVideoMode, onViewModeChange]);
+  }, [isFullscreen, clearFullscreenTimers, isVideoMode, onViewModeChange, captureModeHandoff]);
 
   const handleSwitchToVideoMode = useCallback(() => {
     setIsTvSessionActive(false);
@@ -859,9 +876,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       return;
     }
     if (!isVideoMode) {
+      captureModeHandoff();
       onViewModeChange('classic');
     }
-  }, [isSoundCloudTrack, musicSource, onChangeMusicSource, onViewModeChange, isVideoMode, showToast]);
+  }, [isSoundCloudTrack, musicSource, onChangeMusicSource, onViewModeChange, isVideoMode, showToast, captureModeHandoff]);
 
   const enterPureVideoFullscreen = useCallback(
     (returnSection?: RailSection) => {
@@ -878,6 +896,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       setCockpitNewsMode(false);
       newsControllerRef.current?.pauseNews();
       if (!isVideoMode) {
+        captureModeHandoff();
         onViewModeChange('classic');
       }
       if (railSection !== 'nowPlaying') {
@@ -1054,73 +1073,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     });
   }, [activeLyricIndex, musicRightTab, isNowPlayingView, isVideoMode]);
 
-  const postEmbedCommand = useCallback((command: string, args: any[] = []) => {
-    const win = iframeRef.current?.contentWindow;
-    if (!win) return;
-    try {
-      win.postMessage(
-        JSON.stringify({
-          event: 'command',
-          func: command,
-          args,
-          id: 1,
-          channel: 'widget',
-        }),
-        '*'
-      );
-    } catch {}
-  }, []);
-
-  const sendWidgetHandshake = useCallback(() => {
-    const win = iframeRef.current?.contentWindow;
-    if (!win) return;
-    try {
-      win.postMessage(JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), '*');
-      for (const evName of ['onReady', 'onStateChange', 'onError']) {
-        win.postMessage(
-          JSON.stringify({
-            event: 'command',
-            func: 'addEventListener',
-            args: [evName],
-            id: 1,
-            channel: 'widget',
-          }),
-          '*'
-        );
-      }
-    } catch {}
-  }, []);
-
-  const initialEmbedUrl = useMemo(() => {
-    if (!ytBootVideoId || ytBootVideoId === 'offline_standby') return '';
-    const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    const shouldSuppressAutoplay =
-      isTvViewRef.current || cockpitTvModeRef.current || railSection === 'news' || railSection === 'movies';
-    const params = new URLSearchParams({
-      enablejsapi: '1',
-      widgetid: '1',
-      autoplay: shouldSuppressAutoplay ? '0' : '1',
-      playsinline: '1',
-      modestbranding: '1',
-      rel: '0',
-      iv_load_policy: '3',
-      fs: '0',
-    });
-    if (origin) {
-      params.set('origin', origin);
-      params.set('widget_referrer', origin);
-    }
-    return `https://www.youtube.com/embed/${ytBootVideoId}?${params.toString()}`;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ytBootVideoId]);
-
-  // Helper dừng sạch SoundCloud <audio> + Hls.js khi chuyển sang YouTube hoặc đổi bài
-  const teardownSoundCloudAudio = useCallback(() => {
-    if (hlsRef.current) {
+  // Helper dừng sạch <audio> + audio hls.js
+  const teardownAudio = useCallback(() => {
+    activeAudioSourceRef.current = 'none';
+    if (audioHlsRef.current) {
       try {
-        hlsRef.current.destroy();
+        audioHlsRef.current.destroy();
       } catch {}
-      hlsRef.current = null;
+      audioHlsRef.current = null;
     }
     const audio = audioRef.current;
     if (audio) {
@@ -1132,12 +1092,48 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   }, []);
 
-  // Dual-Engine Playback Switch: SoundCloud Native <audio>/HLS <-> YouTube <iframe> 0ms loadVideoById
+  // Helper dừng sạch <video> YouTube + video hls.js
+  const teardownYoutubeVideo = useCallback(() => {
+    ytVideoActiveRef.current = false;
+    if (ytVideoHlsRef.current) {
+      try {
+        ytVideoHlsRef.current.destroy();
+      } catch {}
+      ytVideoHlsRef.current = null;
+    }
+    const video = ytVideoRef.current;
+    if (video) {
+      try {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      } catch {}
+    }
+  }, []);
+
+  const getActiveMediaEl = useCallback((): HTMLMediaElement | null => {
+    if (!isSoundCloudTrackRef.current && ytVideoActiveRef.current && ytVideoRef.current) {
+      return ytVideoRef.current;
+    }
+    return audioRef.current;
+  }, []);
+
+  // Zero-Iframe Native Media Engine: SoundCloud <audio> + YouTube Note 8 HomeServer (Audio M4A/HLS <-> 720p HLS Video)
   useEffect(() => {
-    setCurrentTime(0);
-    setDragTime(null);
-    setDuration(streamData.duration || 0);
+    const isSameTrackSwitch =
+      lastTrackIdRef.current === streamData.id &&
+      modeHandoffRef.current?.videoId === streamData.id;
+    const handoff = isSameTrackSwitch ? modeHandoffRef.current : null;
+    modeHandoffRef.current = null;
+    lastTrackIdRef.current = streamData.id;
+
+    if (!handoff) {
+      setCurrentTime(0);
+      setDragTime(null);
+      setDuration(streamData.duration || 0);
+    }
     setEmbedError(null);
+    ytAudioHlsFallbackTriedRef.current = '';
 
     if (errorSkipTimerRef.current) {
       window.clearTimeout(errorSkipTimerRef.current);
@@ -1145,42 +1141,164 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
 
     if (isOfflineStandby) {
-      teardownSoundCloudAudio();
-      postEmbedCommand('pauseVideo');
+      teardownAudio();
+      teardownYoutubeVideo();
       setIsPlaying(false);
       setIsBuffering(false);
       return;
     }
 
-    setIsBuffering(true);
+    const controller = new AbortController();
+    const shouldSuppressAutoplay =
+      !handoff?.shouldPlay &&
+      (isTvViewRef.current || cockpitTvModeRef.current || railSection === 'news' || railSection === 'movies');
+    const shouldAutoPlay = handoff ? handoff.shouldPlay : !shouldSuppressAutoplay;
 
-    // 1. NGUỒN SOUNDCLOUD (Native <audio> MP3 / iOS Native HLS / Lazy hls.js trên Chrome)
-    if (isSoundCloudTrack) {
-      postEmbedCommand('pauseVideo');
-      teardownSoundCloudAudio();
-      const controller = new AbortController();
+    const failActiveTrack = (msg: string) => {
+      if (controller.signal.aborted) return;
+      consecutiveErrorsRef.current += 1;
+      setIsPlaying(false);
+      setIsBuffering(false);
+      if (consecutiveErrorsRef.current <= 4 && hasNextRef.current) {
+        setEmbedError(`${msg} — Tự chuyển bài tiếp theo...`);
+        errorSkipTimerRef.current = window.setTimeout(() => {
+          onNextRef.current();
+        }, 1600);
+      } else {
+        setEmbedError(`${msg}. Hãy chọn bài khác hoặc kiểm tra kết nối.`);
+      }
+    };
+    failActiveTrackRef.current = failActiveTrack;
+    triggerYtAudioHlsFallbackRef.current = null;
 
-      const failSoundCloud = (msg: string) => {
+    const applyHandoffAndPlay = (el: HTMLMediaElement) => {
+      const seekTime = handoff?.time || 0;
+      const runPlay = () => {
         if (controller.signal.aborted) return;
-        consecutiveErrorsRef.current += 1;
-        setIsPlaying(false);
-        setIsBuffering(false);
-        if (consecutiveErrorsRef.current <= 4 && hasNextRef.current) {
-          setEmbedError(`${msg} — Tự chuyển bài tiếp theo...`);
-          errorSkipTimerRef.current = window.setTimeout(() => {
-            onNextRef.current();
-          }, 1500);
+        if (!shouldAutoPlay) {
+          setIsPlaying(false);
+          setIsBuffering(false);
+          return;
+        }
+        el.play()
+          .then(() => {
+            if (!controller.signal.aborted) {
+              consecutiveErrorsRef.current = 0;
+              setHasUnlockedAudio(true);
+              setEmbedError(null);
+              setIsPlaying(true);
+              setIsBuffering(false);
+            }
+          })
+          .catch((err: any) => {
+            if (controller.signal.aborted) return;
+            if (err?.name === 'NotAllowedError' || err?.name === 'AbortError') {
+              setIsPlaying(false);
+              setIsBuffering(false);
+            } else {
+              failActiveTrack('Trình duyệt không phát được luồng media');
+            }
+          });
+      };
+
+      if (seekTime > 0.25) {
+        const onMeta = () => {
+          try {
+            if (isFinite(el.duration) && el.duration > 0) {
+              el.currentTime = Math.min(seekTime, Math.max(0, el.duration - 0.5));
+            } else {
+              el.currentTime = seekTime;
+            }
+          } catch {}
+          runPlay();
+        };
+        if (el.readyState >= 1) {
+          onMeta();
         } else {
-          setEmbedError(`${msg}. Hãy chọn bài khác.`);
+          el.addEventListener('loadedmetadata', onMeta, { once: true });
+        }
+      } else {
+        runPlay();
+      }
+    };
+
+    const startYoutubeAudio = (resumeAt = 0) => {
+      teardownYoutubeVideo();
+      teardownAudio();
+      const audio = audioRef.current;
+      if (!audio || controller.signal.aborted) return;
+      activeAudioSourceRef.current = 'youtube';
+      setIsBuffering(true);
+
+      const loadHlsAudioFallback = async () => {
+        if (controller.signal.aborted) return;
+        if (ytAudioHlsFallbackTriedRef.current === streamData.id) {
+          failActiveTrack('Không phát được luồng nhạc YouTube từ HomeServer');
+          return;
+        }
+        ytAudioHlsFallbackTriedRef.current = streamData.id;
+        const hlsUrl = getYoutubeAudioHlsUrl(streamData.id);
+        const canNativeHls =
+          audio.canPlayType('application/vnd.apple.mpegurl') !== '' ||
+          audio.canPlayType('application/x-mpegURL') !== '';
+        if (canNativeHls) {
+          audio.src = hlsUrl;
+          audio.load();
+          applyHandoffAndPlay(audio);
+          return;
+        }
+        try {
+          const { default: Hls } = await import('hls.js');
+          if (controller.signal.aborted) return;
+          if (Hls.isSupported()) {
+            const hls = new Hls({ maxBufferLength: 20, maxMaxBufferLength: 45 });
+            audioHlsRef.current = hls;
+            hls.loadSource(hlsUrl);
+            hls.attachMedia(audio);
+            hls.on(Hls.Events.MANIFEST_PARSED, () => {
+              if (!controller.signal.aborted) applyHandoffAndPlay(audio);
+            });
+            hls.on(Hls.Events.ERROR, (_ev: any, data: any) => {
+              if (data?.fatal) failActiveTrack('Luồng âm thanh YouTube bị gián đoạn');
+            });
+          } else {
+            failActiveTrack('Trình duyệt không hỗ trợ luồng HLS dự phòng');
+          }
+        } catch {
+          failActiveTrack('Không khởi tạo được luồng nhạc YouTube');
         }
       };
-      failSoundCloudRef.current = failSoundCloud;
+
+      triggerYtAudioHlsFallbackRef.current = () => {
+        void loadHlsAudioFallback();
+      };
+
+      audio.src = getYoutubeAudioStreamUrl(streamData.id, 'aac');
+      audio.load();
+      if (resumeAt > 0.25 && !handoff) {
+        const onMeta = () => {
+          try {
+            audio.currentTime = resumeAt;
+          } catch {}
+        };
+        audio.addEventListener('loadedmetadata', onMeta, { once: true });
+      }
+      applyHandoffAndPlay(audio);
+    };
+
+    setIsBuffering(true);
+
+    // 1. NGUỒN SOUNDCLOUD (Native <audio> MP3 / iOS Native HLS / Lazy hls.js)
+    if (isSoundCloudTrack) {
+      teardownYoutubeVideo();
+      teardownAudio();
+      activeAudioSourceRef.current = 'soundcloud';
 
       (async () => {
         const info = await resolveSoundCloudStream(streamData.id, controller.signal);
         if (controller.signal.aborted) return;
         if (!info?.streamUrl) {
-          failSoundCloud('Không tải được luồng nhạc SoundCloud');
+          failActiveTrack('Không tải được luồng nhạc SoundCloud');
           return;
         }
         if (info.duration > 0) setDuration(info.duration);
@@ -1195,109 +1313,140 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         if (info.protocol === 'progressive' || canPlayNativeHls) {
           audio.src = info.streamUrl;
           audio.load();
-          audio
-            .play()
-            .then(() => {
-              if (!controller.signal.aborted) {
-                consecutiveErrorsRef.current = 0;
-                setHasUnlockedAudio(true);
-                setNeedsIframeTapHint(false);
-                setIsPlaying(true);
-                setIsBuffering(false);
-              }
-            })
-            .catch((err: any) => {
-              if (controller.signal.aborted) return;
-              if (err?.name === 'NotAllowedError' || err?.name === 'AbortError') {
-                setIsPlaying(false);
-                setIsBuffering(false);
-              } else {
-                failSoundCloud('Không phát được luồng nhạc SoundCloud');
-              }
-            });
+          applyHandoffAndPlay(audio);
         } else {
           try {
             const { default: Hls } = await import('hls.js');
             if (controller.signal.aborted) return;
             if (Hls.isSupported()) {
               const hls = new Hls({ maxBufferLength: 20, maxMaxBufferLength: 40 });
-              hlsRef.current = hls;
+              audioHlsRef.current = hls;
               hls.loadSource(info.streamUrl);
               hls.attachMedia(audio);
               hls.on(Hls.Events.MANIFEST_PARSED, () => {
-                if (controller.signal.aborted) return;
-                audio
-                  .play()
-                  .then(() => {
-                    consecutiveErrorsRef.current = 0;
-                    setHasUnlockedAudio(true);
-                    setIsPlaying(true);
-                    setIsBuffering(false);
-                  })
-                  .catch(() => {
-                    setIsPlaying(false);
-                    setIsBuffering(false);
-                  });
+                if (!controller.signal.aborted) applyHandoffAndPlay(audio);
               });
               hls.on(Hls.Events.ERROR, (_ev: any, data: any) => {
                 if (data?.fatal) {
-                  failSoundCloud('Luồng SoundCloud HLS gián đoạn');
+                  failActiveTrack('Luồng SoundCloud HLS gián đoạn');
                 }
               });
             } else {
-              failSoundCloud('Trình duyệt không hỗ trợ luồng HLS SoundCloud');
+              failActiveTrack('Trình duyệt không hỗ trợ luồng HLS SoundCloud');
             }
           } catch {
-            failSoundCloud('Không khởi tạo được bộ phát SoundCloud');
+            failActiveTrack('Không khởi tạo được bộ phát SoundCloud');
           }
         }
       })();
 
       return () => {
         controller.abort();
-        failSoundCloudRef.current = null;
+        failActiveTrackRef.current = null;
       };
     }
 
-    // 2. NGUỒN YOUTUBE (0ms qua loadVideoById)
-    failSoundCloudRef.current = null;
-    teardownSoundCloudAudio();
-    latestVideoIdRef.current = streamData.id;
-
-    if (!ytBootVideoId) {
-      loadedVideoIdRef.current = streamData.id;
-      setYtBootVideoId(streamData.id);
-    } else if (iframeReadyRef.current && loadedVideoIdRef.current !== streamData.id) {
-      loadedVideoIdRef.current = streamData.id;
-      postEmbedCommand('loadVideoById', [streamData.id]);
-      window.setTimeout(sendWidgetHandshake, 350);
+    // 2. NGUỒN YOUTUBE CHẾ ĐỘ NGHE NHẠC (Note 8 HomeServer M4A 128kbps + 2GB UFS Cache, 0% iframe)
+    if (!effectiveVideoMode) {
+      startYoutubeAudio();
+      return () => {
+        controller.abort();
+        failActiveTrackRef.current = null;
+        triggerYtAudioHlsFallbackRef.current = null;
+      };
     }
 
-    const autoplayGuard = window.setTimeout(() => {
-      setIsBuffering(false);
-    }, 2200);
+    // 3. NGUỒN YOUTUBE CHẾ ĐỘ VIDEO (Note 8 HomeServer 720p H.264 + AAC Adaptive HLS, 0% iframe, 0% quảng cáo)
+    teardownAudio();
+    teardownYoutubeVideo();
+    const video = ytVideoRef.current;
+    if (!video) {
+      startYoutubeAudio();
+      return () => {
+        controller.abort();
+      };
+    }
+    ytVideoActiveRef.current = true;
+    const masterUrl = getYoutubeVideoHlsUrl(streamData.id, 720);
+    const canPlayNativeVideoHls =
+      video.canPlayType('application/vnd.apple.mpegurl') !== '' ||
+      video.canPlayType('application/x-mpegURL') !== '';
+
+    const fallbackVideoToAudio = () => {
+      if (controller.signal.aborted) return;
+      showToast('🎧 Video này không có luồng HLS hình ảnh — chuyển sang phát nhạc trực tiếp từ Note 8');
+      startYoutubeAudio(currentTimeRef.current);
+    };
+
+    if (canPlayNativeVideoHls) {
+      video.src = masterUrl;
+      video.load();
+      applyHandoffAndPlay(video);
+    } else {
+      (async () => {
+        try {
+          const { default: Hls } = await import('hls.js');
+          if (controller.signal.aborted) return;
+          if (Hls.isSupported()) {
+            const hls = new Hls({
+              maxBufferLength: 25,
+              maxMaxBufferLength: 60,
+              capLevelToPlayerSize: true,
+              startPosition: handoff?.time && handoff.time > 0.25 ? handoff.time : -1,
+            });
+            ytVideoHlsRef.current = hls;
+            hls.loadSource(masterUrl);
+            hls.attachMedia(video);
+            hls.on(Hls.Events.MANIFEST_PARSED, () => {
+              if (!controller.signal.aborted) applyHandoffAndPlay(video);
+            });
+            hls.on(Hls.Events.ERROR, (_ev: any, data: any) => {
+              if (!data?.fatal || controller.signal.aborted) return;
+              if (data.type === Hls.ErrorTypes.NETWORK_ERROR && data.response?.code === 404) {
+                fallbackVideoToAudio();
+              } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+                try {
+                  hls.recoverMediaError();
+                } catch {
+                  fallbackVideoToAudio();
+                }
+              } else {
+                fallbackVideoToAudio();
+              }
+            });
+          } else {
+            fallbackVideoToAudio();
+          }
+        } catch {
+          fallbackVideoToAudio();
+        }
+      })();
+    }
 
     return () => {
-      window.clearTimeout(autoplayGuard);
+      controller.abort();
+      failActiveTrackRef.current = null;
+      triggerYtAudioHlsFallbackRef.current = null;
     };
   }, [
     streamData.id,
     streamData.duration,
     isOfflineStandby,
     isSoundCloudTrack,
-    ytBootVideoId,
-    postEmbedCommand,
-    sendWidgetHandshake,
-    teardownSoundCloudAudio,
+    effectiveVideoMode,
+    teardownAudio,
+    teardownYoutubeVideo,
+    showToast,
   ]);
 
   useEffect(() => {
     return () => {
-      teardownSoundCloudAudio();
+      teardownAudio();
+      teardownYoutubeVideo();
       if (singleTapTimerRef.current) window.clearTimeout(singleTapTimerRef.current);
       if (errorSkipTimerRef.current) window.clearTimeout(errorSkipTimerRef.current);
     };
-  }, [teardownSoundCloudAudio]);
+  }, [teardownAudio, teardownYoutubeVideo]);
 
   const handleSeekTo = useCallback(
     (val: number) => {
@@ -1305,18 +1454,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       const clamped = Math.max(0, Math.min(val, maxDur));
       lastManualSeekAtRef.current = Date.now();
       setCurrentTime(clamped);
-      if (isSoundCloudTrackRef.current) {
-        const audio = audioRef.current;
-        if (audio && isFinite(clamped)) {
-          try {
-            audio.currentTime = clamped;
-          } catch {}
-        }
-      } else {
-        postEmbedCommand('seekTo', [clamped, true]);
+      const el = getActiveMediaEl();
+      if (el && isFinite(clamped)) {
+        try {
+          el.currentTime = clamped;
+        } catch {}
       }
     },
-    [duration, postEmbedCommand]
+    [duration, getActiveMediaEl]
   );
 
   // Upgrade #1: Tự động nhảy qua đoạn dạo đầu kịch MV / quảng cáo SponsorBlock
@@ -1367,178 +1512,33 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     showToast,
   ]);
 
-  // Lắng nghe sự kiện YouTube IFrame API
-  useEffect(() => {
-    const handlePlayerState = (state: number) => {
-      if (state === 1) {
-        consecutiveErrorsRef.current = 0;
-        setHasUnlockedAudio(true);
-        setNeedsIframeTapHint(false);
-        setEmbedError(null);
-        setIsPlaying(true);
-        setIsBuffering(false);
-        // Chống chồng tiếng: nếu người dùng bấm Play trực tiếp trong iframe YouTube -> dừng TV & Báo Audio!
-        setIsTvSessionActive(false);
-        setCockpitTvMode(false);
-        setCockpitNewsMode(false);
-        newsControllerRef.current?.pauseNews();
-      } else if (state === 2) {
-        setIsPlaying(false);
-        setIsBuffering(false);
-      } else if (state === 3) {
-        setIsBuffering(true);
-      } else if (state === 5 || state === -1) {
-        setIsPlaying(false);
-        setIsBuffering(false);
-      } else if (state === 0) {
-        setIsPlaying(false);
-        setIsBuffering(false);
-        if (repeatModeRef.current === 'one') {
-          skippedKeysRef.current = new Set();
-          postEmbedCommand('seekTo', [0, true]);
-          postEmbedCommand('playVideo');
-        } else {
-          onNextRef.current();
-        }
-      }
-    };
-
-    const handlePlayerError = (code: number) => {
-      consecutiveErrorsRef.current += 1;
-      setIsPlaying(false);
-      setIsBuffering(false);
-
-      const reason =
-        code === 101 || code === 150
-          ? 'Bài này bị chủ kênh khóa nhúng ngoài YouTube'
-          : code === 100
-          ? 'Video không khả dụng hoặc riêng tư'
-          : `Không phát được nguồn nhúng (Mã ${code})`;
-
-      if (consecutiveErrorsRef.current <= 4 && hasNext) {
-        setEmbedError(`${reason} — Tự chuyển bài tiếp theo...`);
-        if (errorSkipTimerRef.current) window.clearTimeout(errorSkipTimerRef.current);
-        errorSkipTimerRef.current = window.setTimeout(() => {
-          onNextRef.current();
-        }, 1600);
-      } else {
-        setEmbedError(`${reason}. Hãy chọn bài khác hoặc kiểm tra mạng 4G.`);
-      }
-    };
-
-    const handleWindowMessage = (e: MessageEvent) => {
-      if (isSoundCloudTrackRef.current) return;
-      if (
-        typeof e.origin === 'string' &&
-        e.origin &&
-        !e.origin.includes('youtube.com') &&
-        !e.origin.includes('youtube-nocookie.com')
-      ) {
-        return;
-      }
-
-      try {
-        const data = typeof e.data === 'string' ? JSON.parse(e.data) : e.data;
-        if (!data || typeof data !== 'object') return;
-
-        if (data.event === 'onReady') {
-          iframeReadyRef.current = true;
-          if (latestVideoIdRef.current !== loadedVideoIdRef.current) {
-            loadedVideoIdRef.current = latestVideoIdRef.current;
-            postEmbedCommand('loadVideoById', [latestVideoIdRef.current]);
-          }
-        }
-
-        if (data.event === 'onStateChange' && typeof data.info === 'number') {
-          handlePlayerState(data.info);
-        }
-
-        if (data.event === 'onError' && typeof data.info === 'number') {
-          handlePlayerError(data.info);
-        }
-
-        if (data.event === 'infoDelivery' && data.info) {
-          if (
-            typeof data.info.currentTime === 'number' &&
-            Date.now() - lastManualSeekAtRef.current > 650
-          ) {
-            setCurrentTime(data.info.currentTime);
-          }
-          if (typeof data.info.duration === 'number' && data.info.duration > 0) {
-            setDuration(data.info.duration);
-          }
-          if (typeof data.info.playerState === 'number') {
-            handlePlayerState(data.info.playerState);
-          }
-        }
-      } catch {}
-    };
-
-    window.addEventListener('message', handleWindowMessage);
-    return () => {
-      window.removeEventListener('message', handleWindowMessage);
-      if (errorSkipTimerRef.current) {
-        window.clearTimeout(errorSkipTimerRef.current);
-      }
-    };
-  }, [hasNext, postEmbedCommand]);
-
-  const handleIframeLoad = () => {
-    iframeReadyRef.current = true;
-    sendWidgetHandshake();
-    window.setTimeout(sendWidgetHandshake, 500);
-    window.setTimeout(sendWidgetHandshake, 1400);
-
-    if (
-      !isSoundCloudTrackRef.current &&
-      latestVideoIdRef.current &&
-      latestVideoIdRef.current !== loadedVideoIdRef.current
-    ) {
-      loadedVideoIdRef.current = latestVideoIdRef.current;
-      postEmbedCommand('loadVideoById', [latestVideoIdRef.current]);
-    }
-  };
-
   const handlePlayExplicit = useCallback(() => {
     setIsTvSessionActive(false);
     setCockpitTvMode(false);
     setCockpitNewsMode(false);
     newsControllerRef.current?.pauseNews();
-    if (isSoundCloudTrackRef.current) {
-      const audio = audioRef.current;
-      if (audio) {
-        audio
-          .play()
-          .then(() => {
-            setHasUnlockedAudio(true);
-            setIsPlaying(true);
-            setIsBuffering(false);
-          })
-          .catch(() => {});
-      }
-      return;
+    const el = getActiveMediaEl();
+    if (el) {
+      el.play()
+        .then(() => {
+          setHasUnlockedAudio(true);
+          setIsPlaying(true);
+          setIsBuffering(false);
+        })
+        .catch(() => {});
     }
-
-    postEmbedCommand('playVideo');
-    if (!hasUnlockedAudioRef.current && !isVideoMode) {
-      window.setTimeout(() => {
-        if (!hasUnlockedAudioRef.current) {
-          setNeedsIframeTapHint(true);
-        }
-      }, 850);
-    }
-  }, [isVideoMode, postEmbedCommand]);
+  }, [getActiveMediaEl]);
 
   const handlePauseExplicit = useCallback(() => {
     lastManualPauseAtRef.current = Date.now();
-    if (isSoundCloudTrackRef.current) {
+    try {
       audioRef.current?.pause();
-      setIsPlaying(false);
-      return;
-    }
-    postEmbedCommand('pauseVideo');
+    } catch {}
+    try {
+      ytVideoRef.current?.pause();
+    } catch {}
     setIsPlaying(false);
-  }, [postEmbedCommand]);
+  }, []);
 
   // Đăng ký cơ chế TỰ ĐỘNG PHÁT TIẾP Nhạc / Video / TV / Báo / Phim sau khi giọng nói cảnh báo đọc xong trên iOS CarPlay!
   useEffect(() => {
@@ -1546,8 +1546,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       const capturedAt = Date.now();
 
       if (isPlayingRef.current) {
-        if (isSoundCloudTrackRef.current && audioRef.current) {
-          const el = audioRef.current;
+        const el = getActiveMediaEl();
+        if (el) {
           return () => {
             if (lastManualPauseAtRef.current >= capturedAt) return;
             if (el.paused) {
@@ -1555,12 +1555,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             }
           };
         }
-        return () => {
-          if (lastManualPauseAtRef.current >= capturedAt) return;
-          if (!isPlayingRef.current) {
-            postEmbedCommand('playVideo');
-          }
-        };
       }
 
       const tvVid = tvController.videoRef.current;
@@ -1584,7 +1578,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       }
 
       const activeMovieVideo = Array.from(document.querySelectorAll('video')).find(
-        (v) => v !== tvVid && !v.paused && !v.ended
+        (v) => v !== tvVid && v !== ytVideoRef.current && !v.paused && !v.ended
       );
       if (activeMovieVideo) {
         return () => {
@@ -1597,40 +1591,40 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
       return null;
     });
-  }, [postEmbedCommand, tvController.videoRef]);
+  }, [getActiveMediaEl, tvController.videoRef]);
 
   const pauseAllMusicForTv = useCallback(() => {
     try {
       audioRef.current?.pause();
+      ytVideoRef.current?.pause();
     } catch {}
-    postEmbedCommand('pauseVideo');
     setIsPlaying(false);
     newsControllerRef.current?.pauseNews();
     setCockpitNewsMode(false);
-  }, [postEmbedCommand]);
+  }, []);
 
   const pauseMusicAndTvForNews = useCallback(() => {
     try {
       audioRef.current?.pause();
+      ytVideoRef.current?.pause();
     } catch {}
-    postEmbedCommand('pauseVideo');
     setIsPlaying(false);
     setIsTvSessionActive(false);
     setCockpitTvMode(false);
     setCockpitNewsMode(true);
-  }, [postEmbedCommand]);
+  }, []);
 
   const pauseAllOtherAudioForMovies = useCallback(() => {
     try {
       audioRef.current?.pause();
+      ytVideoRef.current?.pause();
     } catch {}
-    postEmbedCommand('pauseVideo');
     setIsPlaying(false);
     setIsTvSessionActive(false);
     setCockpitTvMode(false);
     setCockpitNewsMode(false);
     newsControllerRef.current?.pauseNews();
-  }, [postEmbedCommand]);
+  }, []);
 
   // Bộ phát Báo Audio Báo Mới dùng chung toàn app (1 thẻ <audio> duy nhất -> chuyển Báo Audio <-> Cockpit 0ms reload!)
   const newsController = useNewsAudio(
@@ -2012,9 +2006,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     [handleArtOrCardTouchStart, handleArtTouchEnd]
   );
 
-  const overlayIframeOnArtForFirstUnlock =
-    !isSoundCloudTrack && !isVideoMode && isNowPlayingView && !hasUnlockedAudio && !isPlaying;
-
   const theme = getCarTheme(isLightTheme);
   // Khi phóng to toàn màn hình Video -> luôn giữ thanh điều khiển nền tối chuẩn điện ảnh
   const npLight = isLightTheme && !isFullscreen;
@@ -2032,54 +2023,66 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       {/* AUDIO NATIVE DUY NHẤT CHO BÁO AUDIO BÁO MỚI (0ms reload khi chuyển giữa Báo Audio <-> Cockpit!) */}
       <audio ref={newsController.audioRef} playsInline preload="auto" className="hidden" />
 
-      {/* AUDIO NATIVE DUY NHẤT CHO SOUNDCLOUD (MP3 Progressive + iOS Native HLS + Lazy hls.js + DSP Equalizer an toàn iOS) */}
+      {/* AUDIO NATIVE DUY NHẤT CHO YOUTUBE MUSIC (Note 8 HomeServer M4A/HLS) & SOUNDCLOUD + DSP Equalizer 5 băng tần */}
       <audio
         ref={audioRef}
-        crossOrigin={isEqProcessingActive(eqSettings) ? 'anonymous' : undefined}
+        crossOrigin={!isSoundCloudTrack || isEqProcessingActive(eqSettings) ? 'anonymous' : undefined}
         playsInline
         preload="auto"
         className="hidden"
         onPlaying={() => {
-          if (!isSoundCloudTrackRef.current) return;
+          if (activeAudioSourceRef.current === 'none') return;
           attachAudioEq(audioRef.current);
           consecutiveErrorsRef.current = 0;
           setHasUnlockedAudio(true);
-          setNeedsIframeTapHint(false);
           setEmbedError(null);
           setIsPlaying(true);
           setIsBuffering(false);
+          setIsTvSessionActive(false);
+          setCockpitTvMode(false);
+          setCockpitNewsMode(false);
+          newsControllerRef.current?.pauseNews();
         }}
         onPause={() => {
-          if (!isSoundCloudTrackRef.current) return;
+          if (activeAudioSourceRef.current === 'none') return;
           setIsPlaying(false);
         }}
         onWaiting={() => {
-          if (!isSoundCloudTrackRef.current) return;
+          if (activeAudioSourceRef.current === 'none') return;
           setIsBuffering(true);
         }}
         onError={() => {
-          if (!isSoundCloudTrackRef.current || hlsRef.current) return;
-          failSoundCloudRef.current?.('Luồng nhạc SoundCloud gặp lỗi phát');
+          if (activeAudioSourceRef.current === 'none' || audioHlsRef.current) return;
+          if (activeAudioSourceRef.current === 'youtube' && triggerYtAudioHlsFallbackRef.current) {
+            triggerYtAudioHlsFallbackRef.current();
+            return;
+          }
+          failActiveTrackRef.current?.(
+            activeAudioSourceRef.current === 'soundcloud'
+              ? 'Luồng nhạc SoundCloud gặp lỗi phát'
+              : 'Luồng nhạc YouTube từ HomeServer gặp lỗi phát'
+          );
         }}
         onTimeUpdate={() => {
-          if (!isSoundCloudTrackRef.current) return;
+          if (activeAudioSourceRef.current === 'none') return;
           const a = audioRef.current;
           if (a && Date.now() - lastManualSeekAtRef.current > 650) {
             setCurrentTime(a.currentTime || 0);
           }
         }}
         onLoadedMetadata={() => {
-          if (!isSoundCloudTrackRef.current) return;
+          if (activeAudioSourceRef.current === 'none') return;
           const a = audioRef.current;
           if (a && isFinite(a.duration) && a.duration > 0) {
             setDuration(a.duration);
           }
         }}
         onEnded={() => {
-          if (!isSoundCloudTrackRef.current) return;
+          if (activeAudioSourceRef.current === 'none') return;
           setIsPlaying(false);
           setIsBuffering(false);
           if (repeatModeRef.current === 'one' && audioRef.current) {
+            skippedKeysRef.current = new Set();
             audioRef.current.currentTime = 0;
             audioRef.current.play().catch(() => {});
           } else {
@@ -2974,9 +2977,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       <div className="w-14 h-14 rounded-full bg-white/95 text-black flex items-center justify-center shadow-2xl">
                         <Play className="w-7 h-7 fill-black ml-1" />
                       </div>
-                      {needsIframeTapHint && !hasUnlockedAudio && (
-                        <span className="px-2.5 py-1 rounded-full bg-rose-600/95 text-[11px] font-extrabold text-white shadow">
-                          Chạm vào ảnh bìa 1 lần để bật tiếng CarPlay
+                      {!hasUnlockedAudio && (
+                        <span className="px-2.5 py-1 rounded-full bg-black/75 border border-white/15 text-[11px] font-extrabold text-white shadow">
+                          Chạm ảnh bìa để phát qua Note 8 HomeServer
                         </span>
                       )}
                     </div>
@@ -3002,33 +3005,116 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 </div>
               )}
 
-              {/* 2. IFRAME YOUTUBE DUY NHẤT (Dùng chung cho cả Đang phát Video lẫn ô Video trong Cockpit — 0ms ngắt tiếng!) */}
+              {/* 2. VIDEO NATIVE HTML5 DUY NHẤT TỪ NOTE 8 HOMESERVER (720p H.264 + AAC HLS · 0% iframe · 0% quảng cáo · Full EQ 5 băng tần!) */}
               <div
-                ref={iframeWrapperRef}
+                ref={videoStageWrapperRef}
+                onClick={(e) => {
+                  if (!showVideoInViewport && !showVideoInCockpit) return;
+                  if (Date.now() - lastTouchEndAtRef.current < 450) return;
+                  if (isFullscreen) {
+                    setShowCinemaBar((prev) => {
+                      const next = !prev;
+                      if (next) {
+                        setFsCornerExpanded(true);
+                        armCinemaBarAutoHide();
+                      } else {
+                        armFsCornerAutoDim();
+                      }
+                      return next;
+                    });
+                    return;
+                  }
+                  if (e.detail === 2) {
+                    if (singleTapTimerRef.current) {
+                      window.clearTimeout(singleTapTimerRef.current);
+                      singleTapTimerRef.current = null;
+                    }
+                    triggerDoubleTapHeart();
+                  } else if (e.detail === 1) {
+                    if (singleTapTimerRef.current) window.clearTimeout(singleTapTimerRef.current);
+                    singleTapTimerRef.current = window.setTimeout(() => {
+                      singleTapTimerRef.current = null;
+                      togglePlay();
+                    }, 220);
+                  }
+                }}
                 className={
                   showVideoInViewport
                     ? isFullscreen
-                      ? 'fixed inset-0 z-10 w-screen h-[100dvh] bg-black overflow-hidden'
-                      : 'car-video-fit relative overflow-hidden rounded-2xl sm:rounded-3xl bg-black border border-white/15 shadow-[0_18px_50px_rgba(0,0,0,0.75)] animate-artwork-enter'
+                      ? 'fixed inset-0 z-10 w-screen h-[100dvh] bg-black overflow-hidden cursor-pointer'
+                      : 'car-video-fit relative overflow-hidden rounded-2xl sm:rounded-3xl bg-black border border-white/15 shadow-[0_18px_50px_rgba(0,0,0,0.75)] animate-artwork-enter cursor-pointer'
                     : showVideoInCockpit
-                    ? `fixed z-20 overflow-hidden rounded-2xl bg-black border border-white/15 shadow-xl ${
+                    ? `fixed z-20 overflow-hidden rounded-2xl bg-black border border-white/15 shadow-xl cursor-pointer ${
                         isDraggingCockpitSplit ? 'pointer-events-none' : 'pointer-events-auto'
                       }`
-                    : overlayIframeOnArtForFirstUnlock
-                    ? 'car-art-fit absolute z-20 opacity-[0.01] overflow-hidden cursor-pointer pointer-events-auto'
                     : 'fixed bottom-0 right-0 w-[2px] h-[2px] opacity-[0.01] pointer-events-none overflow-hidden'
                 }
               >
-                {initialEmbedUrl && (
-                  <iframe
-                    ref={iframeRef}
-                    src={initialEmbedUrl}
-                    title={streamData.title || 'CarHub Player'}
-                    referrerPolicy="strict-origin-when-cross-origin"
-                    className="w-full h-full border-0 block"
-                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                    onLoad={handleIframeLoad}
-                  />
+                <video
+                  ref={ytVideoRef}
+                  crossOrigin="anonymous"
+                  playsInline
+                  preload="auto"
+                  poster={streamData.thumbnailUrl}
+                  className="w-full h-full object-contain bg-black block"
+                  onPlaying={() => {
+                    if (!ytVideoActiveRef.current) return;
+                    attachAudioEq(ytVideoRef.current);
+                    consecutiveErrorsRef.current = 0;
+                    setHasUnlockedAudio(true);
+                    setEmbedError(null);
+                    setIsPlaying(true);
+                    setIsBuffering(false);
+                    setIsTvSessionActive(false);
+                    setCockpitTvMode(false);
+                    setCockpitNewsMode(false);
+                    newsControllerRef.current?.pauseNews();
+                  }}
+                  onPause={() => {
+                    if (!ytVideoActiveRef.current) return;
+                    setIsPlaying(false);
+                  }}
+                  onWaiting={() => {
+                    if (!ytVideoActiveRef.current) return;
+                    setIsBuffering(true);
+                  }}
+                  onTimeUpdate={() => {
+                    if (!ytVideoActiveRef.current) return;
+                    const v = ytVideoRef.current;
+                    if (v && Date.now() - lastManualSeekAtRef.current > 650) {
+                      setCurrentTime(v.currentTime || 0);
+                    }
+                  }}
+                  onLoadedMetadata={() => {
+                    if (!ytVideoActiveRef.current) return;
+                    const v = ytVideoRef.current;
+                    if (v && isFinite(v.duration) && v.duration > 0) {
+                      setDuration(v.duration);
+                    }
+                  }}
+                  onEnded={() => {
+                    if (!ytVideoActiveRef.current) return;
+                    setIsPlaying(false);
+                    setIsBuffering(false);
+                    if (repeatModeRef.current === 'one' && ytVideoRef.current) {
+                      skippedKeysRef.current = new Set();
+                      ytVideoRef.current.currentTime = 0;
+                      ytVideoRef.current.play().catch(() => {});
+                    } else {
+                      onNextRef.current();
+                    }
+                  }}
+                  onError={() => {
+                    if (!ytVideoActiveRef.current || ytVideoHlsRef.current) return;
+                    failActiveTrackRef.current?.('Luồng Video YouTube từ Note 8 gặp lỗi phát');
+                  }}
+                />
+                {(showVideoInViewport || showVideoInCockpit) && !isPlaying && !isBuffering && !embedError && (
+                  <div className="absolute inset-0 bg-black/35 flex items-center justify-center pointer-events-none">
+                    <div className="w-14 h-14 rounded-full bg-white/95 text-black flex items-center justify-center shadow-2xl">
+                      <Play className="w-7 h-7 fill-black ml-1" />
+                    </div>
+                  </div>
                 )}
                 {(showVideoInViewport || showVideoInCockpit) && (isLoading || isBuffering) && (
                   <div className="absolute inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center pointer-events-none">

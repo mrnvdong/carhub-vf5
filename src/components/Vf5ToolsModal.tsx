@@ -851,7 +851,7 @@ export const Vf5ToolsModal: React.FC<Vf5ToolsModalProps> = ({
                   <span>Bộ chỉnh âm thanh DSP 5 băng tần (Loa VF5)</span>
                 </h3>
                 <p className={`text-xs font-semibold ${theme.textSub}`}>
-                  Áp dụng trực tiếp cho luồng nhạc SoundCloud (YouTube iframe dùng bộ giải mã riêng của Google).
+                  Áp dụng trực tiếp cho cả YouTube (qua Note 8 HomeServer — 0% iframe) và SoundCloud.
                 </p>
               </div>
 
