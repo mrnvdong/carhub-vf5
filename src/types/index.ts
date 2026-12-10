@@ -95,6 +95,7 @@ export type RailSection =
   | 'nowPlaying'
   | 'cockpit'
   | 'tv'
+  | 'football'
   | 'news'
   | 'movies'
   | 'browse'
@@ -148,6 +149,59 @@ export interface TvPingResult {
   latencyMs?: number;
   checkedAt?: number;
   reason?: string;
+}
+
+export type FootballSourceId = 'cola' | 'xoiche' | 'gavang' | 'xoilac';
+
+export interface FootballStreamOption {
+  id: string;
+  label: string;
+  url: string;
+  proxyUrl: string;
+  referer?: string;
+  needsProxy: boolean;
+  isHls: boolean;
+  cdn?: string;
+}
+
+export interface FootballMatch {
+  id: string;
+  source: FootballSourceId;
+  sourceLabel: string;
+  watchId: string;
+  homeTeam: string;
+  awayTeam: string;
+  homeLogo: string;
+  awayLogo: string;
+  homeScore: number | null;
+  awayScore: number | null;
+  league: string;
+  kickoffTime: string;
+  kickoffTs: number;
+  matchMinute: string;
+  isLive: boolean;
+  isHot: boolean;
+  blvNames: string[];
+  streamCount: number;
+  streams?: FootballStreamOption[];
+}
+
+export interface FootballMatchesResponse {
+  success: boolean;
+  source: 'all' | FootballSourceId;
+  updatedAt: number;
+  total: number;
+  liveCount: number;
+  sourceStats: Record<string, { ok: boolean; count: number; live: number; error?: string }>;
+  matches: FootballMatch[];
+  error?: string;
+}
+
+export interface FootballExternalCommand {
+  nonce: number;
+  query?: string;
+  source?: 'all' | FootballSourceId;
+  match?: FootballMatch;
 }
 
 export type NewsCategoryId =
@@ -387,6 +441,7 @@ export type RemoteCommandAction =
   | 'queueTrack'
   | 'openMovie'
   | 'openTv'
+  | 'openFootball'
   | 'openNews'
   | 'playPause'
   | 'next'

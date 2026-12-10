@@ -12,6 +12,7 @@ export interface CarThemeTokens {
   railNavActive: string;
   railCockpitActive: string;
   railTvActive: string;
+  railFootballActive: string;
   railNewsActive: string;
   railMovieActive: string;
   railToolBtn: string;
@@ -48,6 +49,7 @@ const LIGHT_THEME: CarThemeTokens = {
   railNavActive: 'bg-slate-900 text-white border border-slate-900 shadow-sm',
   railCockpitActive: 'bg-emerald-600 text-white border border-emerald-600 shadow-sm',
   railTvActive: 'bg-blue-600 text-white border border-blue-600 shadow-sm',
+  railFootballActive: 'bg-green-700 text-white border border-green-700 shadow-sm',
   railNewsActive: 'bg-amber-600 text-white border border-amber-600 shadow-sm',
   railMovieActive: 'bg-violet-600 text-white border border-violet-600 shadow-sm',
   railToolBtn: 'bg-slate-100 hover:bg-slate-200 border-slate-300 text-slate-700',
@@ -90,6 +92,8 @@ const DARK_THEME: CarThemeTokens = {
   railCockpitActive:
     'bg-emerald-500/25 text-emerald-200 border border-emerald-400/45 shadow-inner',
   railTvActive: 'bg-sky-500/25 text-sky-200 border border-sky-400/50 shadow-inner',
+  railFootballActive:
+    'bg-green-500/25 text-green-200 border border-green-400/50 shadow-inner',
   railNewsActive: 'bg-amber-500/25 text-amber-200 border border-amber-400/50 shadow-inner',
   railMovieActive: 'bg-violet-500/25 text-violet-200 border border-violet-400/50 shadow-inner',
   railToolBtn: 'bg-[#162033] hover:bg-[#1e2b44] border-white/15 text-white/85',

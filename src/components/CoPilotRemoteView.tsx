@@ -48,8 +48,10 @@ import {
   SlidersHorizontal,
   RotateCcw,
   RotateCw,
+  Trophy,
 } from 'lucide-react';
 import {
+  FootballMatch,
   MovieItem,
   RailSection,
   RemoteControlCommand,
@@ -60,6 +62,7 @@ import {
 } from '../types';
 import { searchVideos } from '../services/api';
 import { fetchMovieList } from '../services/movie';
+import { fetchFootballMatches } from '../services/football';
 import {
   checkGuestSessionStatus,
   detectGuestDeviceLabel,
@@ -88,6 +91,7 @@ const SCREEN_LABELS: Record<RailSection, string> = {
   cockpit: 'Cockpit 3D',
   nowPlaying: 'Đang phát',
   tv: 'TV Live',
+  football: 'Bóng đá',
   news: 'Báo Audio',
   movies: 'Rạp Phim',
   browse: 'Khám phá',
@@ -145,6 +149,10 @@ export const CoPilotRemoteView: React.FC<CoPilotRemoteViewProps> = ({
   const [tvChannels, setTvChannels] = useState<TvChannel[]>([]);
   const [tvLoadError, setTvLoadError] = useState<string | null>(null);
   const [tvLoading, setTvLoading] = useState<boolean>(false);
+  const [tvSubMode, setTvSubMode] = useState<'tv' | 'football'>('tv');
+  const [footballMatches, setFootballMatches] = useState<FootballMatch[]>([]);
+  const [footballLoading, setFootballLoading] = useState<boolean>(false);
+  const [footballError, setFootballError] = useState<string | null>(null);
   const [places, setPlaces] = useState<
     Array<{ name: string; subtitle: string; lat: number; lon: number }>
   >([]);
@@ -310,6 +318,31 @@ export const CoPilotRemoteView: React.FC<CoPilotRemoteViewProps> = ({
     if (phase !== 'approved' || tab !== 'tv' || tvChannels.length > 0 || tvLoading) return;
     loadTvChannels();
   }, [phase, tab, tvChannels.length, tvLoading, loadTvChannels]);
+
+  const loadFootballMatches = useCallback(async (force = false) => {
+    setFootballLoading(true);
+    setFootballError(null);
+    const { data, error } = await fetchFootballMatches('all', undefined, force);
+    setFootballLoading(false);
+    if (data?.matches) {
+      setFootballMatches(data.matches);
+    } else {
+      setFootballError(error || 'Không tải được lịch bóng đá trực tiếp.');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (
+      phase !== 'approved' ||
+      tab !== 'tv' ||
+      tvSubMode !== 'football' ||
+      footballMatches.length > 0 ||
+      footballLoading
+    ) {
+      return;
+    }
+    loadFootballMatches(false);
+  }, [phase, tab, tvSubMode, footballMatches.length, footballLoading, loadFootballMatches]);
 
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -691,6 +724,17 @@ export const CoPilotRemoteView: React.FC<CoPilotRemoteViewProps> = ({
   const filteredTv = tvChannels
     .filter((c) => !query.trim() || c.name.toLowerCase().includes(query.trim().toLowerCase()))
     .slice(0, 24);
+  const filteredFootball = footballMatches
+    .filter((m) => {
+      const q = query.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        m.homeTeam.toLowerCase().includes(q) ||
+        m.awayTeam.toLowerCase().includes(q) ||
+        m.league.toLowerCase().includes(q)
+      );
+    })
+    .slice(0, 24);
 
   const navTabs: Array<{ id: RemoteTab; icon: any; label: string }> = isFullController
     ? [
@@ -918,12 +962,13 @@ export const CoPilotRemoteView: React.FC<CoPilotRemoteViewProps> = ({
                 <span>{ownerJoinLocked ? 'Đã khóa máy lạ' : 'Đang mở máy lạ'}</span>
               </button>
             </div>
-            <div className="grid grid-cols-4 gap-1.5">
+            <div className="grid grid-cols-3 gap-1.5">
               {(
                 [
                   { id: 'cockpit', label: 'Cockpit', icon: Gauge },
                   { id: 'nowPlaying', label: 'Đang phát', icon: Music },
                   { id: 'tv', label: 'TV Live', icon: Tv },
+                  { id: 'football', label: 'Bóng đá', icon: Trophy },
                   { id: 'news', label: 'Báo', icon: Newspaper },
                   { id: 'movies', label: 'Phim', icon: Film },
                   { id: 'browse', label: 'Khám phá', icon: Compass },
@@ -1200,7 +1245,9 @@ export const CoPilotRemoteView: React.FC<CoPilotRemoteViewProps> = ({
                   : tab === 'movie'
                   ? 'Tìm tên phim (4 nguồn sạch QC)...'
                   : tab === 'tv'
-                  ? 'Lọc kênh VTV, HTV, VOV Giao thông...'
+                  ? tvSubMode === 'football'
+                    ? 'Tìm trận bóng đá, giải đấu...'
+                    : 'Lọc kênh VTV, HTV, VOV Giao thông...'
                   : 'Tìm địa chỉ, quán ăn, trạm sạc...'
               }
               className="w-full h-11 pl-9 pr-3 rounded-xl bg-slate-900 border border-white/15 text-sm font-bold text-white focus:outline-none focus:border-sky-400 focus-visible:ring-2 focus-visible:ring-sky-400"
@@ -1302,49 +1349,158 @@ export const CoPilotRemoteView: React.FC<CoPilotRemoteViewProps> = ({
 
           {(!queueOnly || isFullController) && tab === 'tv' && (
             <div className="space-y-2.5">
-              <div className="flex flex-wrap gap-1.5">
-                {QUICK_TV_PICKS.map((ch) => (
-                  <button
-                    key={ch}
-                    type="button"
-                    disabled={locked}
-                    onClick={() =>
-                      dispatchCommand('openTv', { query: ch }, `📺 Đang mở ${ch}!`)
-                    }
-                    className="h-9 px-3 rounded-full bg-sky-500/20 border border-sky-400/40 text-sky-200 text-xs font-extrabold active:scale-95 disabled:opacity-40"
-                  >
-                    📺 {ch}
-                  </button>
-                ))}
+              {/* Chuyển nhanh TV Live <-> Bóng Đá Trực Tiếp trên điện thoại Co-Pilot */}
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setTvSubMode('tv')}
+                  className={`h-10 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 active:scale-95 transition ${
+                    tvSubMode === 'tv'
+                      ? 'bg-sky-500 border-sky-400 text-slate-950 shadow'
+                      : 'bg-slate-900 border-white/10 text-slate-300'
+                  }`}
+                >
+                  <Tv className="w-4 h-4" />
+                  <span>TV &amp; Radio</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTvSubMode('football')}
+                  className={`h-10 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 active:scale-95 transition ${
+                    tvSubMode === 'football'
+                      ? 'bg-emerald-500 border-emerald-400 text-slate-950 shadow'
+                      : 'bg-slate-900 border-white/10 text-slate-300'
+                  }`}
+                >
+                  <Trophy className="w-4 h-4" />
+                  <span>Bóng đá Live</span>
+                </button>
               </div>
-              {tvLoadError && tvChannels.length === 0 && (
-                <div className="rounded-xl bg-amber-500/10 border border-amber-400/35 p-3 flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-amber-200">{tvLoadError}</span>
-                  <button
-                    type="button"
-                    onClick={() => loadTvChannels()}
-                    className="h-8 px-3 rounded-lg bg-sky-500 text-slate-950 text-xs font-black shrink-0"
-                  >
-                    Tải lại
-                  </button>
+
+              {tvSubMode === 'football' ? (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      disabled={locked}
+                      onClick={() =>
+                        dispatchCommand('openFootball', {}, '⚽ Đang mở mục Bóng đá trên màn xe!')
+                      }
+                      className="h-9 px-3 rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-emerald-200 text-xs font-black active:scale-95 disabled:opacity-40"
+                    >
+                      Mở trang Bóng đá trên xe
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => loadFootballMatches(true)}
+                      className="h-9 px-3 rounded-xl bg-slate-900 border border-white/15 text-xs font-bold flex items-center gap-1 active:scale-95"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${footballLoading ? 'animate-spin' : ''}`} />
+                      <span>Cập nhật</span>
+                    </button>
+                  </div>
+
+                  {footballLoading && footballMatches.length === 0 && (
+                    <div className="py-6 flex items-center justify-center gap-2 text-xs font-bold text-slate-300">
+                      <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+                      <span>Đang tải trận bóng đá trực tiếp...</span>
+                    </div>
+                  )}
+
+                  {footballError && footballMatches.length === 0 && (
+                    <div className="rounded-xl bg-amber-500/10 border border-amber-400/35 p-3 flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-amber-200">{footballError}</span>
+                      <button
+                        type="button"
+                        onClick={() => loadFootballMatches(true)}
+                        className="h-8 px-3 rounded-lg bg-emerald-500 text-slate-950 text-xs font-black shrink-0"
+                      >
+                        Thử lại
+                      </button>
+                    </div>
+                  )}
+
+                  {filteredFootball.map((m) => (
+                    <div
+                      key={m.id}
+                      className="rounded-2xl bg-slate-900/90 border border-white/10 p-2.5 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-black truncate">
+                          {m.isLive ? '🔴 ' : ''}
+                          {m.homeTeam} vs {m.awayTeam}
+                          {m.homeScore !== null && m.awayScore !== null
+                            ? ` (${m.homeScore}-${m.awayScore})`
+                            : ''}
+                        </p>
+                        <p className="text-[11px] text-slate-400 truncate">
+                          {m.league} • {m.sourceLabel} • {m.isLive ? m.matchMinute || 'LIVE' : m.kickoffTime}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={locked}
+                        onClick={() =>
+                          dispatchCommand(
+                            'openFootball',
+                            { match: m },
+                            `⚽ Chiếu lên xe: ${m.homeTeam} vs ${m.awayTeam}`
+                          )
+                        }
+                        className="h-9 px-3 rounded-xl bg-emerald-500 text-slate-950 text-[11px] font-black shrink-0 active:scale-95 disabled:opacity-40"
+                      >
+                        Chiếu lên xe
+                      </button>
+                    </div>
+                  ))}
                 </div>
+              ) : (
+                <>
+                  <div className="flex flex-wrap gap-1.5">
+                    {QUICK_TV_PICKS.map((ch) => (
+                      <button
+                        key={ch}
+                        type="button"
+                        disabled={locked}
+                        onClick={() =>
+                          dispatchCommand('openTv', { query: ch }, `📺 Đang mở ${ch}!`)
+                        }
+                        className="h-9 px-3 rounded-full bg-sky-500/20 border border-sky-400/40 text-sky-200 text-xs font-extrabold active:scale-95 disabled:opacity-40"
+                      >
+                        📺 {ch}
+                      </button>
+                    ))}
+                  </div>
+                  {tvLoadError && tvChannels.length === 0 && (
+                    <div className="rounded-xl bg-amber-500/10 border border-amber-400/35 p-3 flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-amber-200">{tvLoadError}</span>
+                      <button
+                        type="button"
+                        onClick={() => loadTvChannels()}
+                        className="h-8 px-3 rounded-lg bg-sky-500 text-slate-950 text-xs font-black shrink-0"
+                      >
+                        Tải lại
+                      </button>
+                    </div>
+                  )}
+                  <div className="grid grid-cols-2 gap-2">
+                    {filteredTv.map((ch) => (
+                      <button
+                        key={ch.id}
+                        type="button"
+                        disabled={locked}
+                        onClick={() =>
+                          dispatchCommand('openTv', { query: ch.name }, `📺 Đang mở ${ch.name}!`)
+                        }
+                        className="p-2.5 rounded-xl bg-slate-900 border border-white/10 text-left flex items-center gap-2 active:scale-95 disabled:opacity-40"
+                      >
+                        <Tv className="w-4 h-4 text-sky-400 shrink-0" />
+                        <span className="text-xs font-bold truncate">{ch.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                </>
               )}
-              <div className="grid grid-cols-2 gap-2">
-                {filteredTv.map((ch) => (
-                  <button
-                    key={ch.id}
-                    type="button"
-                    disabled={locked}
-                    onClick={() =>
-                      dispatchCommand('openTv', { query: ch.name }, `📺 Đang mở ${ch.name}!`)
-                    }
-                    className="p-2.5 rounded-xl bg-slate-900 border border-white/10 text-left flex items-center gap-2 active:scale-95 disabled:opacity-40"
-                  >
-                    <Tv className="w-4 h-4 text-sky-400 shrink-0" />
-                    <span className="text-xs font-bold truncate">{ch.name}</span>
-                  </button>
-                ))}
-              </div>
             </div>
           )}
 

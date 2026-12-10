@@ -4,7 +4,7 @@
 // - Điều khiển phát rảnh tay: Tạm dừng / Phát tiếp / Bài tiếp / Bài trước / Auto-Mix / Ngẫu nhiên / Yêu thích
 // - Chuyển chế độ Nhạc ↔ Video 4K, Phóng to / Thu nhỏ cỡ chữ, Mở QR / EQ / Pin VF5 / HUD / Phim / TV-VOV / Báo Audio / Sáng-Tối.
 
-import type { RailSection } from '../types';
+import type { FootballSourceId, RailSection } from '../types';
 
 export type VoicePoiMode = 'parking' | 'cafe' | 'mall' | 'gas';
 export type VoiceMediaAction = 'pause' | 'play' | 'next' | 'prev' | 'mix' | 'shuffle' | 'favorite';
@@ -22,6 +22,7 @@ export type VoiceCommandIntent =
   | { type: 'adjust_scale'; dir: 'up' | 'down' }
   | { type: 'open_tools'; tab: VoiceToolsTab }
   | { type: 'search_movie'; query: string }
+  | { type: 'open_football'; query?: string; source?: 'all' | FootballSourceId }
   | { type: 'open_tv'; channelQuery?: string }
   | { type: 'open_news'; topic?: string }
   | { type: 'set_theme'; theme: 'light' | 'dark' }
@@ -189,6 +190,34 @@ export function parseVietnameseVoiceCommand(rawInput: string): VoiceCommandInten
     return { type: 'search_movie', query: (movieMatch[1] || '').trim() };
   }
 
+  // 9.5) Mở / Tìm trận Bóng Đá Trực Tiếp (Cola TV / Xôi Chè / Gà Vàng / Xôi Lạc)
+  if (
+    /^(mo |bat |xem |truc tiep |lich )?(bong da|da bong|ga vang|xoi lac|xoi che|cola tv)/.test(
+      norm
+    ) ||
+    /^(xem tran|mo tran|tim tran)\s+/.test(norm)
+  ) {
+    let source: 'all' | FootballSourceId = 'all';
+    if (norm.includes('ga vang')) source = 'gavang';
+    else if (norm.includes('xoi lac')) source = 'xoilac';
+    else if (norm.includes('xoi che')) source = 'xoiche';
+    else if (norm.includes('cola')) source = 'cola';
+
+    const cleanedTeam = raw
+      .replace(
+        /^(?:mở|mo|bật|bat|xem|tìm|tim|trực tiếp|truc tiep|lịch|lich)\s+(?:trực tiếp\s+|truc tiep\s+)?(?:bóng đá|bong da|đá bóng|da bong|trận đấu|tran dau|trận|tran|gà vàng|ga vang|xôi lạc|xoi lac|xôi chè|xoi che|cola tv|cola)\s*/i,
+        ''
+      )
+      .replace(/^(?:hôm nay|hom nay|trực tiếp|truc tiep|live|ngay|luôn|luon)\s*$/i, '')
+      .trim();
+
+    return {
+      type: 'open_football',
+      source,
+      query: cleanedTeam || undefined,
+    };
+  }
+
   // 10) Mở TV Live / Radio VOV Giao thông / VTV / HTV
   if (
     /^(mo |bat |xem |nghe )?(vov|vov giao thong|vtv\d*|htv\d*|tv live|truyen hinh|tivi|radio)/.test(
@@ -235,5 +264,6 @@ export const VOICE_COMMAND_HINTS = [
   { icon: '📻', label: 'Bật VOV Giao thông', cmd: 'Bật VOV Giao thông' },
   { icon: '📰', label: 'Đọc tin mới hôm nay', cmd: 'Đọc báo tin mới' },
   { icon: '🎬', label: 'Mở phim hành động', cmd: 'Mở phim hành động' },
+  { icon: '⚽', label: 'Xem bóng đá trực tiếp', cmd: 'Mở bóng đá trực tiếp' },
   { icon: '🔍', label: 'Phóng to cỡ chữ', cmd: 'Phóng to chữ' },
 ];

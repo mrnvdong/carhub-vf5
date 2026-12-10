@@ -58,6 +58,7 @@ import {
   PanelBottom,
   PanelRight,
   Smartphone,
+  Trophy,
   X,
 } from 'lucide-react';
 import {
@@ -79,6 +80,7 @@ import {
   CustomHazardKind,
   CustomHazardPin,
   EqSettings,
+  FootballExternalCommand,
 } from '../types';
 import { MEDIA_CATEGORIES } from '../constants/categories';
 import { formatSeconds } from '../services/api';
@@ -131,6 +133,9 @@ const LazyNewsAudioView = React.lazy(() =>
 );
 const LazyMoviesView = React.lazy(() =>
   import('./MoviesView').then((m) => ({ default: m.MoviesView }))
+);
+const LazyFootballView = React.lazy(() =>
+  import('./FootballView').then((m) => ({ default: m.FootballView }))
 );
 const LazyVf5ToolsModal = React.lazy(() =>
   import('./Vf5ToolsModal').then((m) => ({ default: m.Vf5ToolsModal }))
@@ -262,6 +267,7 @@ interface VideoPlayerProps {
   // Upgrade #8: VF5 Tools, Voice Assistant, Co-Pilot Remote & Sync Extras
   syncPullNonce?: number;
   movieCommand?: MovieExternalCommand | null;
+  footballCommand?: FootballExternalCommand | null;
   tvChannelCommand?: { nonce: number; query: string } | null;
   newsAutoPlayNonce?: number;
   hudOpenNonce?: number;
@@ -339,6 +345,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   onToggleTurboMode,
   syncPullNonce = 0,
   movieCommand = null,
+  footballCommand = null,
   tvChannelCommand = null,
   newsAutoPlayNonce = 0,
   hudOpenNonce = 0,
@@ -497,6 +504,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const isNowPlayingView = railSection === 'nowPlaying';
   const isCockpitView = railSection === 'cockpit';
   const isTvView = railSection === 'tv';
+  const isFootballView = railSection === 'football';
   const isNewsView = railSection === 'news';
   const isMoviesView = railSection === 'movies';
 
@@ -1238,7 +1246,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     const controller = new AbortController();
     const shouldSuppressAutoplay =
       !handoff?.shouldPlay &&
-      (isTvViewRef.current || cockpitTvModeRef.current || railSection === 'news' || railSection === 'movies');
+      (isTvViewRef.current ||
+        cockpitTvModeRef.current ||
+        railSection === 'news' ||
+        railSection === 'movies' ||
+        railSection === 'football');
     const shouldAutoPlay = handoff ? handoff.shouldPlay : !shouldSuppressAutoplay;
 
     const failActiveTrack = (msg: string) => {
@@ -2007,6 +2019,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       if (isTvSessionActive) {
         lastManualPauseAtRef.current = Date.now();
         tvController.videoRef.current?.pause();
+      } else if (isFootballView || isMoviesView) {
+        lastManualPauseAtRef.current = Date.now();
+        const activeVid = Array.from(document.querySelectorAll('video')).find(
+          (v) => v !== tvController.videoRef.current && v !== ytVideoRef.current && !v.paused
+        );
+        activeVid?.pause();
       } else if (newsController.isPlaying || newsController.isTtsSpeaking) {
         newsController.pauseNews();
       } else {
@@ -2016,6 +2034,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       if (isTvSessionActive && tvController.videoRef.current) {
         pauseAllMusicForTv();
         tvController.videoRef.current.play().catch(() => {});
+      } else if (isFootballView || isMoviesView) {
+        const pausedVid = Array.from(document.querySelectorAll('video')).find(
+          (v) => v !== tvController.videoRef.current && v !== ytVideoRef.current && Boolean(v.currentSrc || v.src)
+        );
+        pausedVid?.play().catch(() => {});
       } else if (isNewsView || cockpitNewsMode) {
         if (!newsController.isPlaying && !newsController.isTtsSpeaking) {
           newsController.togglePlay();
@@ -2121,6 +2144,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       !isNewsView &&
       !cockpitNewsMode &&
       !isMoviesView &&
+      !isFootballView &&
       !isTvSessionActive,
     streamData,
     isPlaying,
@@ -2655,8 +2679,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               </button>
             </div>
 
-            {/* Lưới 10 ứng dụng cốt lõi (2 hàng 5 cột cân đối — tách rõ Nghe nhạc & Video YT!) */}
-            <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+            {/* Lưới 11 ứng dụng cốt lõi (cân đối 3 cột dọc / 4 cột ngang, nút rộng dễ chạm trên màn VF5 8"!) */}
+            <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
               {[
                 {
                   key: 'cockpit',
@@ -2697,6 +2721,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   active: railSection === 'tv',
                   activeClass: theme.railTvActive,
                   onClick: () => onChangeRailSection('tv'),
+                },
+                {
+                  key: 'football',
+                  label: 'Bóng đá',
+                  icon: Trophy,
+                  active: railSection === 'football',
+                  activeClass: theme.railFootballActive,
+                  onClick: () => onChangeRailSection('football'),
                 },
                 {
                   key: 'news',
@@ -4322,9 +4354,37 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         )}
 
         {/* -------------------------------------------------------------------
+            B5. BÓNG ĐÁ TRỰC TIẾP 4 NGUỒN BLV TIẾNG VIỆT (Cola / Xôi Chè / Gà Vàng / Xôi Lạc)
+           ------------------------------------------------------------------- */}
+        {isFootballView && (
+          <Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center gap-2 text-sm font-bold opacity-70">
+                <Loader2 className="w-5 h-5 animate-spin text-emerald-400" />
+                <span>Đang mở Bóng Đá Trực Tiếp...</span>
+              </div>
+            }
+          >
+            <LazyFootballView
+              isLightTheme={isLightTheme}
+              onPauseOtherAudio={pauseAllOtherAudioForMovies}
+              onNotifyToast={showToast}
+              drivingVideoLock={drivingVideoLock}
+              currentSpeedKmh={telemetry.speedKmh}
+              externalCommand={footballCommand}
+            />
+          </Suspense>
+        )}
+
+        {/* -------------------------------------------------------------------
             C. MÀN HÌNH KHÁM PHÁ / PLAYLIST ĐỒNG BỘ / LỊCH SỬ + MINI PLAYER
            ------------------------------------------------------------------- */}
-        {!isNowPlayingView && !isCockpitView && !isTvView && !isNewsView && !isMoviesView && (
+        {!isNowPlayingView &&
+          !isCockpitView &&
+          !isTvView &&
+          !isFootballView &&
+          !isNewsView &&
+          !isMoviesView && (
           <div
             key={`browse-${railSection}-${viewMode}-${selectedPlaylistId}`}
             className="flex-1 flex flex-col min-h-0 max-w-[1920px] mx-auto w-full animate-ios-browse-in"

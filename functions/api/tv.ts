@@ -809,10 +809,18 @@ export async function onRequestGet(context: any) {
 
     const incomingRange = request.headers.get('Range');
 
+    let derivedOrigin: string | undefined;
+    if (referer && isSafeExternalUrl(referer)) {
+      try {
+        derivedOrigin = new URL(referer).origin;
+      } catch {}
+    }
+
     try {
       const { response: upstream, finalUrl, usedUa } = await fetchStreamUpstream(targetUrl, {
         ua,
         referer,
+        origin: derivedOrigin,
         range: incomingRange,
         timeoutMs: 15000,
       });

@@ -36,7 +36,7 @@ export async function onRequestGet(context: any) {
   const { env } = context;
 
   const cache = (caches as any).default;
-  const cacheKey = new Request('https://carhub-health.internal/v3');
+  const cacheKey = new Request('https://carhub-health.internal/v4');
   if (cache) {
     try {
       const hit = await cache.match(cacheKey);
@@ -61,6 +61,8 @@ export async function onRequestGet(context: any) {
     pingUpstream('cobephim', 'https://cobephim.rest/'),
     pingUpstream('nguonc', 'https://phim.nguonc.com/api/films/phim-moi-cap-nhat?page=1'),
     pingUpstream('baomoi', 'https://baomoi.com/'),
+    pingUpstream('colatv', 'https://api.cltvlv.com/api/matches'),
+    pingUpstream('xoiche', 'https://xoiche.live/api/matches/?status=live&page_size=1'),
   ]);
 
   const healthyCount = checks.filter((c) => c.ok).length;

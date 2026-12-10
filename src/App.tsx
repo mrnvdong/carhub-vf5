@@ -28,6 +28,7 @@ import {
   MovieItem,
   MovieWatchHistoryItem,
   CustomHazardPin,
+  FootballExternalCommand,
 } from './types';
 import { getCarTheme, isLightMapTheme } from './utils/theme';
 import { getCategoryQuery } from './constants/categories';
@@ -156,6 +157,7 @@ export const App: React.FC = () => {
   // Lệnh điều phối toàn app từ Trợ lý giọng nói & Phiên QR Bảo Mật 4 lớp
   const [syncPullNonce, setSyncPullNonce] = useState<number>(0);
   const [movieCommand, setMovieCommand] = useState<MovieExternalCommand | null>(null);
+  const [footballCommand, setFootballCommand] = useState<FootballExternalCommand | null>(null);
   const [tvChannelCommand, setTvChannelCommand] = useState<{ nonce: number; query: string } | null>(null);
   const [newsAutoPlayNonce, setNewsAutoPlayNonce] = useState<number>(0);
   const [hudOpenNonce, setHudOpenNonce] = useState<number>(0);
@@ -752,7 +754,7 @@ export const App: React.FC = () => {
       if (remoteCmd.action === 'playTrack' && remoteCmd.payload?.id) {
         const tr = remoteCmd.payload as VideoItem;
         setVideos((prev) => mergeUniqueTracks([tr], prev));
-        setRailSection((prev) => (prev === 'movies' ? 'cockpit' : prev));
+        setRailSection((prev) => (prev === 'movies' || prev === 'football' ? 'cockpit' : prev));
         playVideoRef.current?.(tr, 'explore');
         setForceMusicFocusNonce((n) => n + 1);
       } else if (remoteCmd.action === 'queueTrack' && remoteCmd.payload?.id) {
@@ -774,16 +776,24 @@ export const App: React.FC = () => {
       } else if (remoteCmd.action === 'openTv' && remoteCmd.payload?.query) {
         setRailSection('tv');
         setTvChannelCommand({ nonce: Date.now(), query: remoteCmd.payload.query });
+      } else if (remoteCmd.action === 'openFootball') {
+        setRailSection('football');
+        setFootballCommand({
+          nonce: Date.now(),
+          query: remoteCmd.payload?.query,
+          source: remoteCmd.payload?.source,
+          match: remoteCmd.payload?.match,
+        });
       } else if (remoteCmd.action === 'openNews') {
         setRailSection('news');
         setNewsAutoPlayNonce((n) => n + 1);
       } else if (remoteCmd.action === 'playPause') {
         setRemoteTogglePlayNonce((n) => n + 1);
       } else if (remoteCmd.action === 'next') {
-        setRailSection((prev) => (prev === 'movies' ? 'cockpit' : prev));
+        setRailSection((prev) => (prev === 'movies' || prev === 'football' ? 'cockpit' : prev));
         handleNextRef.current?.();
       } else if (remoteCmd.action === 'prev') {
-        setRailSection((prev) => (prev === 'movies' ? 'cockpit' : prev));
+        setRailSection((prev) => (prev === 'movies' || prev === 'football' ? 'cockpit' : prev));
         handlePrevRef.current?.();
       } else if (remoteCmd.action === 'switchScreen' && remoteCmd.payload?.screen) {
         setRailSection(remoteCmd.payload.screen as RailSection);
@@ -1564,6 +1574,21 @@ export const App: React.FC = () => {
         return true;
       }
 
+      if (intent.type === 'open_football') {
+        setRailSection('football');
+        setFootballCommand({
+          nonce: Date.now(),
+          query: intent.query,
+          source: intent.source,
+        });
+        notifyApp(
+          intent.query
+            ? `⚽ Đang tìm trận bóng đá "${intent.query}"...`
+            : '⚽ Đang mở Bóng Đá Trực Tiếp 4 nguồn BLV Việt...'
+        );
+        return true;
+      }
+
       if (intent.type === 'open_tv') {
         setRailSection('tv');
         if (intent.channelQuery) {
@@ -1697,6 +1722,7 @@ export const App: React.FC = () => {
             }}
             syncPullNonce={syncPullNonce}
             movieCommand={movieCommand}
+            footballCommand={footballCommand}
             tvChannelCommand={tvChannelCommand}
             newsAutoPlayNonce={newsAutoPlayNonce}
             hudOpenNonce={hudOpenNonce}
