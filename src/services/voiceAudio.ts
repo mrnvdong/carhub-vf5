@@ -1,7 +1,7 @@
 // Unified iOS WKWebView-safe Audio & Vietnamese Voice Engine for VinFast VF5
 // - Unlocks a single shared AudioContext on first touch/click so speed & turn chimes NEVER get muted by iOS CarPlay
 // - Speaks Vietnamese turn-by-turn navigation & camera/speed alerts via Web SpeechSynthesis (vi-VN)
-// - Automatically snapshots & resumes interrupted media (YouTube, SoundCloud, TV, News, Movies) on iOS/CarPlay after speech ends!
+// - Automatically snapshots & resumes interrupted media (YouTube, TV, News, Movies) on iOS/CarPlay after speech ends!
 
 let sharedAudioCtx: AudioContext | null = null;
 let unlockBound = false;

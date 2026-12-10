@@ -11,7 +11,7 @@ import {
   Trash2,
   User,
 } from 'lucide-react';
-import { MusicSource, ViewMode } from '../types';
+import { ViewMode } from '../types';
 import { getCarTheme } from '../utils/theme';
 import {
   VOICE_COMMAND_HINTS,
@@ -22,11 +22,9 @@ import {
 interface CarSearchModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSearch: (query: string, sourceOverride?: MusicSource) => void;
+  onSearch: (query: string) => void;
   onVoiceCommand?: (intent: VoiceCommandIntent) => boolean;
   initialQuery?: string;
-  musicSource: MusicSource;
-  onChangeMusicSource: (source: MusicSource) => void;
   recentSearches: string[];
   onClearRecentSearches: () => void;
   onRemoveRecentSearch: (query: string) => void;
@@ -67,20 +65,14 @@ export const CarSearchModal: React.FC<CarSearchModalProps> = ({
   onSearch,
   onVoiceCommand,
   initialQuery = '',
-  musicSource,
-  onChangeMusicSource: _onChangeMusicSource,
   recentSearches,
   onClearRecentSearches,
   onRemoveRecentSearch,
-  artworkBackdrop,
   startVoice = false,
   isLightTheme = false,
 }) => {
   const theme = getCarTheme(isLightTheme);
   const [query, setQuery] = useState(initialQuery);
-  const [modalSource, setModalSource] = useState<MusicSource>(musicSource);
-  const modalSourceRef = useRef<MusicSource>(modalSource);
-  modalSourceRef.current = modalSource;
   const [isListening, setIsListening] = useState(false);
   const [interimTranscript, setInterimTranscript] = useState('');
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
@@ -124,7 +116,7 @@ export const CarSearchModal: React.FC<CarSearchModalProps> = ({
       return;
     }
     const finalMusicQuery = intent.type === 'search_music' ? intent.query : clean;
-    onSearchRef.current(finalMusicQuery, modalSourceRef.current);
+    onSearchRef.current(finalMusicQuery);
     onCloseRef.current();
   }, []);
 
@@ -227,7 +219,6 @@ export const CarSearchModal: React.FC<CarSearchModalProps> = ({
     if (isOpen) {
       submittedRef.current = false;
       setQuery(initialQuery);
-      setModalSource(musicSource);
       setInterimTranscript('');
       setVoiceNotice(null);
       setIsListening(false);
@@ -307,25 +298,9 @@ export const CarSearchModal: React.FC<CarSearchModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="Tìm kiếm bài hát và video"
-      onClick={onClose}
       className={`car-app-shell fixed inset-0 z-50 flex flex-col overflow-hidden ${theme.modalBackdrop}`}
     >
-      {/* Dynamic Ambient Color Backdrop */}
-      {artworkBackdrop && (
-        <div
-          className={`fixed inset-0 pointer-events-none blur-3xl scale-110 ${
-            isLightTheme ? 'opacity-15' : 'opacity-30'
-          }`}
-          style={{
-            backgroundImage: `url(${artworkBackdrop})`,
-            backgroundPosition: 'center',
-            backgroundSize: 'cover',
-          }}
-        />
-      )}
-
       <div
-        onClick={(e) => e.stopPropagation()}
         className="relative z-10 max-w-5xl w-full h-full mx-auto flex flex-col min-h-0 px-3 sm:px-5 py-2.5 short:py-2 gap-2.5 short:gap-2 animate-ios-sheet-in"
       >
         {/* STICKY TOP BAR: Search Input + Quick Mic + Close Button */}
@@ -338,11 +313,12 @@ export const CarSearchModal: React.FC<CarSearchModalProps> = ({
             <input
               ref={inputRef}
               type="search"
+              aria-label="Nhập bài hát, ca sĩ, video YouTube hoặc lệnh giọng nói"
               enterKeyHint="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Chạm để nhập bài hát, ca sĩ..."
-              className={`w-full h-12 sm:h-13 short:h-11 text-base sm:text-lg font-bold pl-11 pr-28 backdrop-blur-xl rounded-full border focus:outline-none shadow-xl ios-spring-fast ${theme.input}`}
+              placeholder="Chạm để tìm nhạc, video YouTube, ca sĩ..."
+              className={`w-full h-12 sm:h-13 short:h-11 text-base sm:text-lg font-bold pl-11 pr-28 rounded-full border focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 shadow-lg ios-spring-fast ${theme.input}`}
             />
             {query && (
               <button
@@ -392,35 +368,6 @@ export const CarSearchModal: React.FC<CarSearchModalProps> = ({
           </button>
         </div>
 
-        {/* THANH CHỌN NGUỒN TÌM KIẾM: YOUTUBE <-> SOUNDCLOUD */}
-        <div className="flex items-center justify-between gap-2 shrink-0">
-          <div className={`inline-flex items-center p-1 rounded-full border ${theme.segTrack}`}>
-            <button
-              type="button"
-              onClick={() => setModalSource('youtube')}
-              className={`min-h-[2.4rem] px-3.5 rounded-full text-xs sm:text-sm font-extrabold flex items-center gap-1.5 transition ${
-                modalSource === 'youtube' ? 'bg-rose-600 text-white shadow' : theme.segIdle
-              }`}
-            >
-              <span>▶ YouTube</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setModalSource('soundcloud')}
-              className={`min-h-[2.4rem] px-3.5 rounded-full text-xs sm:text-sm font-extrabold flex items-center gap-1.5 transition ${
-                modalSource === 'soundcloud' ? 'bg-[#ff5500] text-white shadow' : theme.segIdle
-              }`}
-            >
-              <span>☁️ SoundCloud</span>
-            </button>
-          </div>
-          <span className={`text-xs font-bold truncate hidden xs:inline ${theme.textMuted}`}>
-            {modalSource === 'soundcloud'
-              ? 'Âm thanh Hi-Fi không quảng cáo • Vinahouse / Remix / Set DJ'
-              : 'Kho Video & Nhạc YouTube đầy đủ nhất'}
-          </span>
-        </div>
-
         {/* SCROLLABLE BODY */}
         <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar space-y-2.5 short:space-y-2 pb-3">
           {/* Trạng thái nhận diện giọng nói hoặc thông báo hướng dẫn CarPlay */}
@@ -440,7 +387,7 @@ export const CarSearchModal: React.FC<CarSearchModalProps> = ({
                 className={`w-12 h-12 short:w-10 short:h-10 rounded-full flex items-center justify-center shrink-0 shadow-lg ${
                   isListening
                     ? 'bg-rose-500 text-white animate-pulse'
-                    : 'bg-gradient-to-br from-rose-500 to-pink-600 text-white'
+                    : 'bg-rose-600 text-white'
                 }`}
               >
                 {isListening ? <MicOff className="w-6 h-6" /> : <Mic className="w-6 h-6" />}
@@ -453,7 +400,7 @@ export const CarSearchModal: React.FC<CarSearchModalProps> = ({
                     }`}
                   />
                   <span
-                    className={`text-[11px] font-extrabold uppercase tracking-wider ${theme.textSub}`}
+                    className={`text-xs font-extrabold uppercase tracking-wider ${theme.textSub}`}
                   >
                     {isListening
                       ? 'ĐANG NGHE TRỢ LÝ GIỌNG NÓI VF5...'

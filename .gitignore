@@ -23,5 +23,11 @@ dist-ssr
 *.sln
 *.sw?
 
-# Cloudflare Wrangler
+# Cloudflare Wrangler & Secrets
 .wrangler
+.env*
+*.key
+*.pem
+*.p12
+*.jks
+*.keystore

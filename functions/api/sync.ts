@@ -1,6 +1,6 @@
 // Cloudflare Pages Function: /api/sync
 // Zero-login Car Code Sync (4-8 ký tự, khuyến nghị 6+ ký tự, VD: VF5-686899) backed by Cloudflare KV (CARHUB_KV):
-// - Favorites & Playlists (YouTube + SoundCloud)
+// - Favorites & Playlists (YouTube via Note 8 HomeServer)
 // - Saved Map Places (Home, Work, EV Chargers)
 // - Movie Favorites & Movie Watch History (đồng bộ xem phim dở giữa Điện thoại <-> VF5!)
 // - Personal Camera / Road Hazard Pins (tự cảnh báo giọng nói khi đi qua!)
@@ -27,17 +27,16 @@ function normalizeCode(raw: string | null): string | null {
 }
 
 function sanitizeTrack(v: any) {
-  if (!v || typeof v.id !== 'string' || !/^([a-zA-Z0-9_-]{11}|sc_\d{4,16})$/.test(v.id)) {
+  if (!v || typeof v.id !== 'string' || !/^[a-zA-Z0-9_-]{11}$/.test(v.id)) {
     return null;
   }
-  const isSc = v.id.startsWith('sc_') || v.source === 'soundcloud';
   return {
     id: v.id,
-    source: isSc ? 'soundcloud' : 'youtube',
+    source: 'youtube',
     title: String(v.title || '').slice(0, 200),
     uploaderName: String(v.uploaderName || '').slice(0, 100),
     thumbnail: String(
-      v.thumbnail || (isSc ? '' : `https://i.ytimg.com/vi/${v.id}/mqdefault.jpg`)
+      v.thumbnail || `https://i.ytimg.com/vi/${v.id}/mqdefault.jpg`
     ).slice(0, 300),
     duration: typeof v.duration === 'number' && Number.isFinite(v.duration) ? v.duration : 0,
     durationText: String(v.durationText || '').slice(0, 20),

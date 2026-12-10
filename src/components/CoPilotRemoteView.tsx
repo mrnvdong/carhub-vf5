@@ -51,7 +51,6 @@ import {
 } from 'lucide-react';
 import {
   MovieItem,
-  MusicSource,
   RailSection,
   RemoteControlCommand,
   RemoteLiveSnapshot,
@@ -139,7 +138,6 @@ export const CoPilotRemoteView: React.FC<CoPilotRemoteViewProps> = ({
 
   const [tab, setTab] = useState<RemoteTab>('music');
   const hasAutoSelectedRemoteTabRef = useRef<boolean>(false);
-  const [musicSource, setMusicSource] = useState<MusicSource>('youtube');
   const [query, setQuery] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
   const [tracks, setTracks] = useState<VideoItem[]>([]);
@@ -472,7 +470,7 @@ export const CoPilotRemoteView: React.FC<CoPilotRemoteViewProps> = ({
     setLoading(true);
     try {
       if (tab === 'music') {
-        const res = await searchVideos(q, null, undefined, musicSource);
+        const res = await searchVideos(q, null);
         setTracks(res.items || []);
       } else if (tab === 'movie') {
         const res = await fetchMovieList({ source: 'kkphim', type: 'moi-cap-nhat', keyword: q, limit: 20 });
@@ -611,33 +609,35 @@ export const CoPilotRemoteView: React.FC<CoPilotRemoteViewProps> = ({
               )}
 
               <div className="space-y-1.5">
-                <label className="text-xs font-extrabold text-slate-300 block">
+                <label htmlFor="copilot-device-name" className="text-xs font-extrabold text-slate-300 block">
                   Tên thiết bị của bạn
                 </label>
                 <input
+                  id="copilot-device-name"
                   type="text"
                   maxLength={32}
                   value={deviceLabel}
                   onChange={(e) => setDeviceLabel(e.target.value)}
                   placeholder="VD: iPhone Chủ Xe"
-                  className="w-full h-11 px-3.5 rounded-xl bg-slate-950 border border-white/15 text-sm font-bold text-white focus:outline-none focus:border-sky-400"
+                  className="w-full h-11 px-3.5 rounded-xl bg-slate-950 border border-white/15 text-sm font-bold text-white focus:outline-none focus:border-sky-400 focus-visible:ring-2 focus-visible:ring-sky-400"
                 />
               </div>
 
               {requirePin && (
                 <div className="space-y-1.5">
-                  <label className="text-xs font-extrabold text-slate-300 flex items-center gap-1.5">
+                  <label htmlFor="copilot-pin-input" className="text-xs font-extrabold text-slate-300 flex items-center gap-1.5">
                     <KeyRound className="w-3.5 h-3.5 text-amber-400" />
                     <span>Nhập mã PIN 4 số hiển thị ngay cạnh mã QR trên màn xe</span>
                   </label>
                   <input
+                    id="copilot-pin-input"
                     type="tel"
                     inputMode="numeric"
                     maxLength={4}
                     value={pinInput}
                     onChange={(e) => setPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
                     placeholder="••••"
-                    className="w-full h-14 px-4 rounded-2xl bg-slate-950 border-2 border-sky-400/50 text-center text-2xl font-mono font-black tracking-[0.55em] text-white focus:outline-none focus:border-sky-400"
+                    className="w-full h-14 px-4 rounded-2xl bg-slate-950 border-2 border-sky-400/50 text-center text-2xl font-mono font-black tracking-[0.55em] text-white focus:outline-none focus:border-sky-400 focus-visible:ring-2 focus-visible:ring-sky-400"
                   />
                 </div>
               )}
@@ -1168,34 +1168,6 @@ export const CoPilotRemoteView: React.FC<CoPilotRemoteViewProps> = ({
         </div>
       )}
 
-      {/* Music source toggle */}
-      {tab === 'music' && (
-        <div className="px-4 pt-1 flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setMusicSource('youtube')}
-            className={`h-8 px-3 rounded-full text-xs font-extrabold border ${
-              musicSource === 'youtube'
-                ? 'bg-rose-600 border-rose-400 text-white'
-                : 'bg-slate-900 border-white/10 text-slate-300'
-            }`}
-          >
-            YouTube
-          </button>
-          <button
-            type="button"
-            onClick={() => setMusicSource('soundcloud')}
-            className={`h-8 px-3 rounded-full text-xs font-extrabold border ${
-              musicSource === 'soundcloud'
-                ? 'bg-orange-500 border-orange-300 text-slate-950'
-                : 'bg-slate-900 border-white/10 text-slate-300'
-            }`}
-          >
-            SoundCloud Remix
-          </button>
-        </div>
-      )}
-
       {/* Search Form (Ẩn khi ở tab Điều khiển) */}
       {tab !== 'remote' && (
         <form onSubmit={handleSearch} className="px-4 py-2 flex gap-2">
@@ -1203,18 +1175,19 @@ export const CoPilotRemoteView: React.FC<CoPilotRemoteViewProps> = ({
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="search"
+              aria-label="Tìm kiếm nội dung điều khiển xe"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={
                 tab === 'music'
-                  ? `Tìm nhạc trên ${musicSource === 'soundcloud' ? 'SoundCloud' : 'YouTube'}...`
+                  ? 'Tìm nhạc, mix nonstop, video trên YouTube...'
                   : tab === 'movie'
                   ? 'Tìm tên phim (4 nguồn sạch QC)...'
                   : tab === 'tv'
                   ? 'Lọc kênh VTV, HTV, VOV Giao thông...'
                   : 'Tìm địa chỉ, quán ăn, trạm sạc...'
               }
-              className="w-full h-11 pl-9 pr-3 rounded-xl bg-slate-900 border border-white/15 text-sm font-bold text-white focus:outline-none focus:border-sky-400"
+              className="w-full h-11 pl-9 pr-3 rounded-xl bg-slate-900 border border-white/15 text-sm font-bold text-white focus:outline-none focus:border-sky-400 focus-visible:ring-2 focus-visible:ring-sky-400"
             />
           </div>
           {tab !== 'tv' && (

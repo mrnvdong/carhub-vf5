@@ -57,7 +57,22 @@ setWorkerUrl(maplibreWorkerUrl);
 const LIBERTY_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
 let cachedLibertyBaseJson: any = null;
 let cachedLight3DTemplate: StyleSpecification | null = null;
+let cachedLightTurboTemplate: StyleSpecification | null = null;
 let cachedDark3DTemplate: StyleSpecification | null = null;
+let cachedDarkTurboTemplate: StyleSpecification | null = null;
+
+function cloneStyleSpec<T = any>(spec: T): T {
+  if (typeof structuredClone === 'function') {
+    return structuredClone(spec);
+  }
+  return JSON.parse(JSON.stringify(spec));
+}
+
+function stripHeavy3DLayers(spec: StyleSpecification): StyleSpecification {
+  const copy = cloneStyleSpec(spec);
+  copy.layers = (copy.layers || []).filter((l: any) => l?.type !== 'fill-extrusion');
+  return copy;
+}
 
 async function ensureLibertyBaseJson(): Promise<any> {
   if (cachedLibertyBaseJson) return cachedLibertyBaseJson;
@@ -68,48 +83,51 @@ async function ensureLibertyBaseJson(): Promise<any> {
 }
 
 // Chế độ "3D Sáng" chuẩn màn ô tô: Chữ đen đậm (#0f172a) + viền trắng dày sắc nét, font đường in đậm dễ đọc ngoài nắng
-async function buildAutomotiveLight3DStyle(): Promise<StyleSpecification | string> {
+async function buildAutomotiveLight3DStyle(isTurbo = false): Promise<StyleSpecification | string> {
   try {
     if (!cachedLight3DTemplate) {
       const base = await ensureLibertyBaseJson();
-      const spec = JSON.parse(JSON.stringify(base));
+      const spec = cloneStyleSpec(base);
 
       for (const layer of spec.layers || []) {
         const id = String(layer.id || '');
         const type = String(layer.type || '');
         if (type !== 'symbol') continue;
 
-        layer.paint = layer.paint || {};
-        layer.layout = layer.layout || {};
+        layer.paint = (layer.paint || {}) as any;
+        layer.layout = (layer.layout || {}) as any;
 
-        if (layer.layout['text-field'] && !id.includes('shield')) {
+        if ((layer.layout as any)['text-field'] && !id.includes('shield')) {
           if (id.includes('highway-name')) {
-            layer.layout['text-font'] = ['Noto Sans Bold'];
+            (layer.layout as any)['text-font'] = ['Noto Sans Bold'];
           }
-          layer.paint['text-color'] = id.includes('water')
+          (layer.paint as any)['text-color'] = id.includes('water')
             ? '#1d4ed8'
             : id.includes('poi')
             ? '#1e293b'
             : '#0f172a';
-          layer.paint['text-halo-color'] = '#ffffff';
-          layer.paint['text-halo-width'] = 2.2;
-          layer.paint['text-halo-blur'] = 0.2;
+          (layer.paint as any)['text-halo-color'] = '#ffffff';
+          (layer.paint as any)['text-halo-width'] = 2.2;
+          (layer.paint as any)['text-halo-blur'] = 0.2;
         }
       }
       cachedLight3DTemplate = spec;
+      cachedLightTurboTemplate = stripHeavy3DLayers(spec);
     }
-    return JSON.parse(JSON.stringify(cachedLight3DTemplate));
+    return cloneStyleSpec(
+      isTurbo && cachedLightTurboTemplate ? cachedLightTurboTemplate : cachedLight3DTemplate!
+    );
   } catch {
     return LIBERTY_STYLE_URL;
   }
 }
 
 // Chế độ "3D Đêm" chuẩn màn ô tô: Nền đêm sâu #0b1220, nhà 3D nổi #1e304f, chữ trắng tinh #ffffff viền tối dày sắc nét
-async function buildAutomotiveDark3DStyle(): Promise<StyleSpecification | string> {
+async function buildAutomotiveDark3DStyle(isTurbo = false): Promise<StyleSpecification | string> {
   try {
     if (!cachedDark3DTemplate) {
       const base = await ensureLibertyBaseJson();
-      const spec = JSON.parse(JSON.stringify(base));
+      const spec = cloneStyleSpec(base);
 
       for (const layer of spec.layers || []) {
         const id = String(layer.id || '');
@@ -197,19 +215,25 @@ async function buildAutomotiveDark3DStyle(): Promise<StyleSpecification | string
         }
       }
       cachedDark3DTemplate = spec;
+      cachedDarkTurboTemplate = stripHeavy3DLayers(spec);
     }
-    return JSON.parse(JSON.stringify(cachedDark3DTemplate));
+    return cloneStyleSpec(
+      isTurbo && cachedDarkTurboTemplate ? cachedDarkTurboTemplate : cachedDark3DTemplate!
+    );
   } catch {
     return LIBERTY_STYLE_URL;
   }
 }
 
-async function resolveStyleForTheme(theme: MapTheme): Promise<string | StyleSpecification> {
+async function resolveStyleForTheme(
+  theme: MapTheme,
+  isTurbo = false
+): Promise<string | StyleSpecification> {
   if (theme === 'vector3d') {
-    return await buildAutomotiveLight3DStyle();
+    return await buildAutomotiveLight3DStyle(isTurbo);
   }
   if (theme === 'dark3d') {
-    return await buildAutomotiveDark3DStyle();
+    return await buildAutomotiveDark3DStyle(isTurbo);
   }
   if (theme === 'satellite') {
     return {
@@ -736,7 +760,7 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
     }
   }, []);
 
-  // Khởi tạo bản đồ WebGL 3D MapLibre (chỉ khởi tạo 1 lần duy nhất nhờ giữ sống Cockpit!)
+  // Khởi tạo bản đồ WebGL 3D MapLibre (hoãn nhẹ 130ms sau first-paint để giao diện + nhạc lên tức thì không khựng CarPlay!)
   useEffect(() => {
     const container = mapContainerRef.current;
     if (!container || mapRef.current) return;
@@ -746,8 +770,11 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
     let lastResizeTs = 0;
     let trailingResizeTimer: number | null = null;
 
-    (async () => {
-      const initialStyle = await resolveStyleForTheme(appliedThemeRef.current);
+    const bootTimer = window.setTimeout(async () => {
+      if (cancelled || !mapContainerRef.current) return;
+      const isTurbo =
+        typeof document !== 'undefined' && document.documentElement.dataset.turbo === '1';
+      const initialStyle = await resolveStyleForTheme(appliedThemeRef.current, isTurbo);
       if (cancelled || !mapContainerRef.current) return;
 
       let map: MapLibreMap;
@@ -757,8 +784,11 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
           style: initialStyle,
           center: [position.lon, position.lat],
           zoom: 16.0,
-          pitch: 52,
+          pitch: isTurbo ? 38 : 50,
           bearing: position.heading || 0,
+          pixelRatio: Math.min(window.devicePixelRatio || 1, isTurbo ? 1.35 : 1.75),
+          fadeDuration: 0,
+          maxTileCacheSize: isTurbo ? 20 : 36,
           attributionControl: false,
         });
       } catch (err) {
@@ -854,10 +884,11 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
         }
       });
       resizeObs.observe(container);
-    })();
+    }, 130);
 
     return () => {
       cancelled = true;
+      window.clearTimeout(bootTimer);
       if (trailingResizeTimer !== null) {
         window.clearTimeout(trailingResizeTimer);
       }
@@ -888,7 +919,9 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
     appliedThemeRef.current = mapTheme;
 
     let cancelled = false;
-    resolveStyleForTheme(mapTheme).then((style) => {
+    const isTurbo =
+      typeof document !== 'undefined' && document.documentElement.dataset.turbo === '1';
+    resolveStyleForTheme(mapTheme, isTurbo).then((style) => {
       if (cancelled || !mapRef.current) return;
       appliedTrafficTickRef.current = -1;
       mapRef.current.setStyle(style, { diff: false });
@@ -935,10 +968,12 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
     }
 
     if (isVisible && isFollowing && !isRouteOverview) {
+      const isTurbo =
+        typeof document !== 'undefined' && document.documentElement.dataset.turbo === '1';
       map.easeTo({
         center: [position.lon, position.lat],
         zoom: is3DHeadingUp ? 16.2 : 15.5,
-        pitch: is3DHeadingUp ? 52 : 0,
+        pitch: is3DHeadingUp ? (isTurbo ? 38 : 50) : 0,
         bearing: is3DHeadingUp ? currentHeading : 0,
         padding: is3DHeadingUp
           ? { top: 70, bottom: 15, left: 0, right: 0 }
@@ -1704,12 +1739,24 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
       {isMapExpanded && (
       <div
         onClick={gpsStatus !== 'active' ? requestGps : undefined}
-        className={`absolute top-2 left-2 z-20 backdrop-blur-xl rounded-2xl border px-2.5 py-1.5 flex items-center gap-2.5 transition-colors ${
+        role={gpsStatus !== 'active' ? 'button' : undefined}
+        tabIndex={gpsStatus !== 'active' ? 0 : undefined}
+        onKeyDown={
+          gpsStatus !== 'active'
+            ? (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  requestGps();
+                }
+              }
+            : undefined
+        }
+        className={`absolute top-2 left-2 z-20 rounded-2xl border px-2.5 py-1.5 flex items-center gap-2.5 transition-colors ${
           isDangerOverLimit
             ? 'bg-rose-600 border-rose-300 ring-2 ring-rose-400/60 shadow-2xl'
             : isLightMap
-            ? 'bg-white/96 border-slate-300 shadow-[0_8px_24px_rgba(15,23,42,0.2)]'
-            : 'bg-[#0b1220]/94 border-slate-600 shadow-[0_10px_30px_rgba(0,0,0,0.8)]'
+            ? 'bg-white/[0.97] border-slate-300 shadow-[0_8px_24px_rgba(15,23,42,0.2)]'
+            : 'bg-[#0b1220]/[0.96] border-slate-600 shadow-[0_10px_30px_rgba(0,0,0,0.8)]'
         } ${gpsStatus !== 'active' ? 'cursor-pointer' : ''}`}
       >
         <div className="flex flex-col">
@@ -1734,7 +1781,7 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
               {speedKmh !== null ? speedKmh : '0'}
             </span>
             <span
-              className={`text-[10px] font-black ${
+              className={`text-[0.68rem] font-black ${
                 isDangerOverLimit
                   ? 'text-rose-100'
                   : isLightMap
@@ -1752,7 +1799,7 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
               }`}
             />
             <span
-              className={`text-[9px] font-extrabold uppercase tracking-wider cq-hide-sm ${
+              className={`text-[0.64rem] font-extrabold uppercase tracking-wider cq-hide-sm ${
                 isDangerOverLimit
                   ? 'text-white'
                   : isLightMap
@@ -1813,7 +1860,7 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
               </span>
             </div>
             <span
-              className={`text-[8px] font-extrabold uppercase mt-0.5 ${
+              className={`text-[0.6rem] font-extrabold uppercase mt-0.5 ${
                 isDangerOverLimit
                   ? 'text-white'
                   : roadInfo?.isVerifiedLimit
@@ -1841,7 +1888,7 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
               className="w-11 h-11 sm:w-12 sm:h-12 short:w-10 short:h-10 drop-shadow-md"
             />
             <span
-              className={`text-[8px] font-black uppercase mt-0.5 ${
+              className={`text-[0.6rem] font-black uppercase mt-0.5 ${
                 isDangerOverLimit
                   ? 'text-white'
                   : isLightMap
@@ -1873,14 +1920,14 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
             }
           }}
           title="Tìm đường, Địa điểm quen & Trạm sạc VinFast"
-          className={`min-h-[2.5rem] px-3 rounded-xl backdrop-blur-xl border text-xs font-extrabold flex items-center gap-1.5 shadow-lg active:scale-95 transition ${
+          className={`min-h-[2.5rem] px-3 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 shadow-lg active:scale-95 transition ${
             navDrawerOpen
               ? isLightMap
                 ? 'bg-blue-600 text-white border-blue-600'
                 : 'bg-sky-400 text-slate-950 border-sky-300'
               : isLightMap
-              ? 'bg-white/96 hover:bg-white text-blue-700 border-slate-300'
-              : 'bg-[#0b1220]/94 hover:bg-slate-900 text-sky-300 border-slate-600'
+              ? 'bg-white/[0.97] hover:bg-white text-blue-700 border-slate-300'
+              : 'bg-[#0b1220]/[0.96] hover:bg-slate-900 text-sky-300 border-slate-600'
           }`}
         >
           <Navigation className="w-4 h-4 shrink-0" />
@@ -1895,10 +1942,10 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
             setIsFollowing(true);
           }}
           title="Đổi góc nhìn 3D Mũi xe / 2D Hướng Bắc"
-          className={`min-h-[2.5rem] px-2.5 rounded-xl backdrop-blur-xl border text-xs font-black flex items-center gap-1 shadow-lg active:scale-95 transition ${
+          className={`min-h-[2.5rem] px-2.5 rounded-xl border text-xs font-black flex items-center gap-1 shadow-lg active:scale-95 transition ${
             isLightMap
-              ? 'bg-white/96 hover:bg-white border-slate-300 text-slate-900'
-              : 'bg-[#0b1220]/94 hover:bg-slate-900 border-slate-600 text-white'
+              ? 'bg-white/[0.97] hover:bg-white border-slate-300 text-slate-900'
+              : 'bg-[#0b1220]/[0.96] hover:bg-slate-900 border-slate-600 text-white'
           }`}
         >
           <Compass
@@ -1913,10 +1960,10 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
           type="button"
           onClick={cycleMapTheme}
           title="Đổi lớp bản đồ: 3D Sáng / 3D Đêm / OSM / Vệ tinh"
-          className={`min-h-[2.5rem] px-2.5 rounded-xl backdrop-blur-xl border text-xs font-extrabold flex items-center gap-1.5 shadow-lg active:scale-95 transition ${
+          className={`min-h-[2.5rem] px-2.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 shadow-lg active:scale-95 transition ${
             isLightMap
-              ? 'bg-white/96 hover:bg-white border-slate-300 text-slate-900'
-              : 'bg-[#0b1220]/94 hover:bg-slate-900 border-slate-600 text-white'
+              ? 'bg-white/[0.97] hover:bg-white border-slate-300 text-slate-900'
+              : 'bg-[#0b1220]/[0.96] hover:bg-slate-900 border-slate-600 text-white'
           }`}
         >
           <Layers
@@ -1933,14 +1980,14 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
           }}
           aria-label="Tùy chỉnh vị trí, cỡ chữ và kích thước bản đồ"
           title="Cỡ chữ, Trái/Phải & Độ rộng Bản đồ"
-          className={`min-h-[2.5rem] px-2.5 rounded-xl backdrop-blur-xl border text-xs font-extrabold flex items-center gap-1.5 shadow-lg active:scale-95 transition ${
+          className={`min-h-[2.5rem] px-2.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 shadow-lg active:scale-95 transition ${
             layoutMenuOpen
               ? isLightMap
                 ? 'bg-emerald-600 text-white border-emerald-600'
                 : 'bg-emerald-400 text-slate-950 border-emerald-300'
               : isLightMap
-              ? 'bg-white/96 hover:bg-white text-emerald-700 border-slate-300'
-              : 'bg-[#0b1220]/94 hover:bg-slate-900 text-emerald-300 border-slate-600'
+              ? 'bg-white/[0.97] hover:bg-white text-emerald-700 border-slate-300'
+              : 'bg-[#0b1220]/[0.96] hover:bg-slate-900 text-emerald-300 border-slate-600'
           }`}
         >
           <Columns2 className="w-4 h-4 shrink-0" />
@@ -1951,10 +1998,10 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
           type="button"
           onClick={onToggleExpandMap}
           aria-label={isMapExpanded ? 'Thu gọn bản đồ về chia đôi' : 'Mở rộng bản đồ toàn màn hình'}
-          className={`min-w-[2.5rem] min-h-[2.5rem] rounded-xl backdrop-blur-xl border flex items-center justify-center shadow-lg active:scale-95 transition ${
+          className={`min-w-[2.5rem] min-h-[2.5rem] rounded-xl border flex items-center justify-center shadow-lg active:scale-95 transition ${
             isLightMap
-              ? 'bg-white/96 hover:bg-white border-slate-300 text-blue-700'
-              : 'bg-[#0b1220]/94 hover:bg-slate-900 border-slate-600 text-sky-300'
+              ? 'bg-white/[0.97] hover:bg-white border-slate-300 text-blue-700'
+              : 'bg-[#0b1220]/[0.96] hover:bg-slate-900 border-slate-600 text-sky-300'
           }`}
         >
           {isMapExpanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
@@ -1966,10 +2013,10 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
          ===================================================================== */}
       {layoutMenuOpen && (
         <div
-          className={`absolute right-2 top-[3.25rem] z-50 w-[20rem] max-w-[calc(100%-16px)] max-h-[calc(100%-4rem)] overflow-y-auto no-scrollbar backdrop-blur-2xl border rounded-2xl p-3 space-y-3 shadow-2xl animate-ios-sheet-in ${
+          className={`absolute right-2 top-[3.25rem] z-50 w-[21.5rem] max-w-[calc(100%-16px)] max-h-[calc(100%-4rem)] overflow-y-auto no-scrollbar border rounded-2xl p-3 space-y-3 shadow-2xl animate-ios-sheet-in ${
             isLightMap
-              ? 'bg-white/98 border-slate-300 text-slate-900'
-              : 'bg-[#0b1220]/98 border-slate-600 text-white'
+              ? 'bg-white border-slate-300 text-slate-900'
+              : 'bg-[#0b1220] border-slate-600 text-white'
           }`}
         >
           <div className="flex items-center justify-between">
@@ -2005,13 +2052,14 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
                     : ''}
                 </span>
               </div>
-              <div className="grid grid-cols-4 gap-1.5">
+              <div className="grid grid-cols-5 gap-1">
                 {(
                   [
                     { id: 'compact', label: 'Gọn', pct: '92%' },
-                    { id: 'normal', label: 'Vừa', pct: '106%' },
-                    { id: 'large', label: 'VF5', pct: '122%' },
-                    { id: 'xlarge', label: 'Rất to', pct: '138%' },
+                    { id: 'normal', label: 'Vừa', pct: '108%' },
+                    { id: 'large', label: 'Rõ', pct: '124%' },
+                    { id: 'xlarge', label: 'VF5', pct: '140%' },
+                    { id: 'carplay', label: 'Đại', pct: '158%' },
                   ] as const
                 ).map((opt) => {
                   const active = uiScale === opt.id;
@@ -2253,10 +2301,10 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
          ===================================================================== */}
       {isMapExpanded && activeRoute && !navDrawerOpen && !layoutMenuOpen && (
         <div
-          className={`absolute top-[4.65rem] short:top-[4.1rem] left-2 z-20 max-w-[min(285px,calc(100%-16px))] backdrop-blur-xl border rounded-2xl p-2.5 flex flex-col gap-1.5 shadow-2xl ${
+          className={`absolute top-[4.65rem] short:top-[4.1rem] left-2 z-20 max-w-[min(285px,calc(100%-16px))] border rounded-2xl p-2.5 flex flex-col gap-1.5 shadow-2xl ${
             isLightMap
               ? 'bg-blue-700 text-white border-blue-500'
-              : 'bg-sky-950/96 text-white border-sky-400/70'
+              : 'bg-sky-950/[0.97] text-white border-sky-400/70'
           }`}
         >
           <div className="flex items-start justify-between gap-2">
@@ -2275,7 +2323,7 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
                 )
               )}
               <div
-                className={`flex items-center gap-1 text-[11px] font-bold truncate mt-0.5 ${
+                className={`flex items-center gap-1 text-[0.72rem] font-bold truncate mt-0.5 ${
                   isLightMap ? 'text-sky-100' : 'text-sky-300'
                 }`}
               >
@@ -2350,10 +2398,10 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
         <div
           className={`absolute inset-x-2 top-[3.25rem] ${
             isMapExpanded ? 'bottom-14' : 'bottom-2'
-          } z-50 backdrop-blur-2xl border rounded-2xl p-3 flex flex-col gap-2 animate-ios-sheet-in ${
+          } z-50 border rounded-2xl p-3 flex flex-col gap-2 animate-ios-sheet-in ${
             isLightMap
-              ? 'bg-white/98 border-slate-300 text-slate-950 shadow-[0_16px_44px_rgba(15,23,42,0.3)]'
-              : 'bg-[#0b1220]/98 border-slate-600 text-white shadow-[0_16px_44px_rgba(0,0,0,0.88)]'
+              ? 'bg-white border-slate-300 text-slate-950 shadow-[0_16px_44px_rgba(15,23,42,0.3)]'
+              : 'bg-[#0b1220] border-slate-600 text-white shadow-[0_16px_44px_rgba(0,0,0,0.88)]'
           }`}
         >
           <form
@@ -2371,10 +2419,11 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
               />
               <input
                 type="search"
+                aria-label="Nhập địa điểm cần tìm trên bản đồ"
                 value={placeQuery}
                 onChange={(e) => setPlaceQuery(e.target.value)}
                 placeholder="Gõ điểm đến (ho guom, vincom, san bay...)"
-                className={`w-full h-11 pl-10 pr-9 rounded-xl border text-sm font-bold focus:outline-none transition-colors ${
+                className={`w-full h-11 pl-10 pr-9 rounded-xl border text-sm font-bold focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 transition-colors ${
                   isLightMap
                     ? 'bg-slate-100 border-slate-300 text-slate-950 placeholder-slate-500 focus:bg-white focus:border-blue-600'
                     : 'bg-slate-800 border-slate-600 text-white placeholder-slate-400 focus:bg-slate-900 focus:border-sky-400'
@@ -2695,10 +2744,10 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
         {/* Popup chi tiết khi bấm vào 1 biểu tượng Camera hoặc Biển P.130/P.131a trên bản đồ */}
         {selectedMapAlert && (
           <div
-            className={`pointer-events-auto self-start max-w-sm rounded-2xl border px-3 py-2 backdrop-blur-xl shadow-2xl flex items-center gap-2.5 animate-ios-sheet-in ${
+            className={`pointer-events-auto self-start max-w-sm rounded-2xl border px-3 py-2 shadow-2xl flex items-center gap-2.5 animate-ios-sheet-in ${
               isLightMap
-                ? 'bg-white/96 border-slate-300 text-slate-900'
-                : 'bg-[#0b1220]/95 border-slate-600 text-white'
+                ? 'bg-white border-slate-300 text-slate-900'
+                : 'bg-[#0b1220] border-slate-600 text-white'
             }`}
           >
             {selectedMapAlert.kind === 'no_stopping' || selectedMapAlert.kind === 'no_parking' ? (
@@ -2711,7 +2760,7 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
             <div className="min-w-0 flex-1">
               <p className="text-xs font-black truncate">{selectedMapAlert.title}</p>
               <p
-                className={`text-[10px] font-semibold leading-snug line-clamp-2 ${
+                className={`text-[0.68rem] font-semibold leading-snug line-clamp-2 ${
                   isLightMap ? 'text-slate-600' : 'text-slate-300'
                 }`}
               >
@@ -2734,7 +2783,7 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
           <div className="flex flex-wrap items-center gap-1.5">
             {roadInfo?.parkingRestriction && (
               <span
-                className="pointer-events-auto px-2.5 py-1 rounded-full text-[10px] font-black flex items-center gap-1.5 border backdrop-blur-xl shadow-lg bg-blue-950/92 border-rose-400/80 text-white"
+                className="pointer-events-auto px-2.5 py-1 rounded-full text-[0.68rem] font-black flex items-center gap-1.5 border shadow-lg bg-blue-950 border-rose-400/80 text-white"
                 title={roadInfo.parkingRestriction.reason}
               >
                 <ParkingSignSvg type={roadInfo.parkingRestriction.type} className="w-4 h-4 shrink-0" />
@@ -2748,7 +2797,7 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
               roadInfo?.hazards?.map((hz, i) => (
                 <span
                   key={i}
-                  className={`px-2.5 py-1 rounded-full text-[10px] font-extrabold flex items-center gap-1 border backdrop-blur-xl shadow-lg ${
+                  className={`px-2.5 py-1 rounded-full text-[0.68rem] font-extrabold flex items-center gap-1 border shadow-lg ${
                     hz.type === 'camera'
                       ? 'bg-rose-600 border-rose-300 text-white animate-pulse'
                       : hz.type === 'no_stopping' || hz.type === 'no_parking'
@@ -2780,14 +2829,14 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
                     : 'Hiện lớp Camera phạt nguội và Biển cấm dừng đỗ'
                 }
                 title="Bật/tắt lớp Camera phạt nguội & Biển Cấm dừng/đỗ (P.130 / P.131a)"
-                className={`pointer-events-auto min-h-[2.4rem] px-2.5 rounded-full backdrop-blur-xl border text-xs font-extrabold flex items-center gap-1.5 shadow-xl active:scale-95 transition ${
+                className={`pointer-events-auto min-h-[2.4rem] px-2.5 rounded-full border text-xs font-extrabold flex items-center gap-1.5 shadow-xl active:scale-95 transition ${
                   showCamerasLayer
                     ? isLightMap
-                      ? 'bg-white/96 hover:bg-white border-rose-400 text-rose-700'
-                      : 'bg-[#0b1220]/94 hover:bg-slate-900 border-rose-500/75 text-rose-300'
+                      ? 'bg-white/[0.97] hover:bg-white border-rose-400 text-rose-700'
+                      : 'bg-[#0b1220]/[0.96] hover:bg-slate-900 border-rose-500/75 text-rose-300'
                     : isLightMap
-                    ? 'bg-white/90 hover:bg-white border-slate-300 text-slate-500'
-                    : 'bg-[#0b1220]/88 hover:bg-slate-900 border-slate-700 text-slate-400'
+                    ? 'bg-white/95 hover:bg-white border-slate-300 text-slate-500'
+                    : 'bg-[#0b1220]/92 hover:bg-slate-900 border-slate-700 text-slate-400'
                 }`}
               >
                 <CameraIcon className="w-3.5 h-3.5 shrink-0" />
@@ -2796,7 +2845,7 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
                   <span className="cq-show-sm">Cam</span>
                 </span>
                 {showCamerasLayer && areaTrafficPoints.length + (customHazards?.length || 0) > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black leading-none tabular-nums">
+                  <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[0.68rem] font-black leading-none tabular-nums">
                     {areaTrafficPoints.length + (customHazards?.length || 0)}
                   </span>
                 )}
@@ -2813,14 +2862,14 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
                     ? `Giao thông trực tiếp đang BẬT (cập nhật ${trafficUpdatedAt}) — Chạm để tắt`
                     : 'Chạm để bật hiển thị tình trạng giao thông trực tiếp'
                 }
-                className={`pointer-events-auto min-h-[2.4rem] px-3 rounded-full backdrop-blur-xl border text-xs font-extrabold flex items-center gap-1.5 shadow-xl active:scale-95 transition ${
+                className={`pointer-events-auto min-h-[2.4rem] px-3 rounded-full border text-xs font-extrabold flex items-center gap-1.5 shadow-xl active:scale-95 transition ${
                   showTraffic
                     ? isLightMap
-                      ? 'bg-white/96 hover:bg-white border-emerald-400 text-slate-900'
-                      : 'bg-[#0b1220]/94 hover:bg-slate-900 border-emerald-500/70 text-white'
+                      ? 'bg-white/[0.97] hover:bg-white border-emerald-400 text-slate-900'
+                      : 'bg-[#0b1220]/[0.96] hover:bg-slate-900 border-emerald-500/70 text-white'
                     : isLightMap
-                    ? 'bg-white/90 hover:bg-white border-slate-300 text-slate-500'
-                    : 'bg-[#0b1220]/88 hover:bg-slate-900 border-slate-700 text-slate-400'
+                    ? 'bg-white/95 hover:bg-white border-slate-300 text-slate-500'
+                    : 'bg-[#0b1220]/92 hover:bg-slate-900 border-slate-700 text-slate-400'
                 }`}
               >
                 <span className="flex items-center gap-[2px] shrink-0" aria-hidden="true">
@@ -2896,16 +2945,16 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
 
         {isMapExpanded && (
         <div
-          className={`backdrop-blur-xl border rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2 shadow-xl ${
+          className={`border rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2 shadow-xl ${
             isLightMap
-              ? 'bg-white/96 border-slate-300 text-slate-950'
-              : 'bg-[#0b1220]/94 border-slate-600 text-white'
+              ? 'bg-white/[0.97] border-slate-300 text-slate-950'
+              : 'bg-[#0b1220]/[0.96] border-slate-600 text-white'
           }`}
         >
           <div className="flex items-center gap-1.5 min-w-0">
             {roadInfo?.roadRef && (
               <span
-                className={`px-1.5 py-0.5 rounded border text-[10px] font-black shrink-0 ${
+                className={`px-1.5 py-0.5 rounded border text-[0.68rem] font-black shrink-0 ${
                   isLightMap
                     ? 'bg-blue-100 border-blue-300 text-blue-900'
                     : 'bg-sky-500/25 border-sky-400/50 text-sky-200'
@@ -2926,7 +2975,7 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
             </span>
             {roadInfo?.lanes && (
               <span
-                className={`text-[10px] font-bold shrink-0 cq-hide-sm ${
+                className={`text-[0.68rem] font-bold shrink-0 cq-hide-sm ${
                   isLightMap ? 'text-slate-600' : 'text-slate-300'
                 }`}
               >
@@ -2936,7 +2985,7 @@ const CarCockpitMapInner: React.FC<CarCockpitMapProps> = ({
           </div>
 
           <div
-            className={`flex items-center gap-2 text-[11px] font-bold shrink-0 ${
+            className={`flex items-center gap-2 text-[0.72rem] font-bold shrink-0 ${
               isLightMap ? 'text-slate-800' : 'text-slate-200'
             }`}
           >

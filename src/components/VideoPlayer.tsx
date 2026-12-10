@@ -76,13 +76,12 @@ import {
   PendingNavTarget,
   ActiveNavSummary,
   CockpitNavControls,
-  MusicSource,
   CustomHazardKind,
   CustomHazardPin,
   EqSettings,
 } from '../types';
 import { MEDIA_CATEGORIES } from '../constants/categories';
-import { formatSeconds, resolveSoundCloudStream } from '../services/api';
+import { formatSeconds } from '../services/api';
 import {
   formatVideoQualityLabel,
   getYoutubeAudioHlsUrl,
@@ -100,9 +99,7 @@ import { useNewsAudio, NewsAudioController } from '../hooks/useNewsAudio';
 import { RemoteHostController } from '../hooks/useRemoteHostSession';
 import { CockpitView, VideoSlotRect } from './CockpitView';
 import { TvPlayerStage } from './TvPlayerStage';
-import { Vf5ToolsModal, Vf5ToolsTab } from './Vf5ToolsModal';
-import { HudOverlay } from './HudOverlay';
-import { NoTouchPairingOverlay } from './NoTouchPairingOverlay';
+import type { Vf5ToolsTab } from './Vf5ToolsModal';
 import type { MovieExternalCommand } from './MoviesView';
 import { getCarTheme } from '../utils/theme';
 import {
@@ -127,7 +124,7 @@ import {
 } from '../services/audioEq';
 import { pushExtrasSyncData } from '../services/sync';
 
-// Lazy-load 3 tab nặng (TV Live / Báo Audio / Rạp Phim) để giảm ~35% JS nạp ban đầu khi mở Cockpit VF5!
+// Lazy-load toàn bộ các tab & hộp thoại phụ để giảm ~50% JS nạp ban đầu khi mở Cockpit VF5 qua 4G CarPlay!
 const LazyTvLiveView = React.lazy(() => import('./TvLiveView'));
 const LazyNewsAudioView = React.lazy(() =>
   import('./NewsAudioView').then((m) => ({ default: m.NewsAudioView }))
@@ -135,6 +132,64 @@ const LazyNewsAudioView = React.lazy(() =>
 const LazyMoviesView = React.lazy(() =>
   import('./MoviesView').then((m) => ({ default: m.MoviesView }))
 );
+const LazyVf5ToolsModal = React.lazy(() =>
+  import('./Vf5ToolsModal').then((m) => ({ default: m.Vf5ToolsModal }))
+);
+const LazyHudOverlay = React.lazy(() =>
+  import('./HudOverlay').then((m) => ({ default: m.HudOverlay }))
+);
+const LazyNoTouchPairingOverlay = React.lazy(() =>
+  import('./NoTouchPairingOverlay').then((m) => ({ default: m.NoTouchPairingOverlay }))
+);
+
+const MIX_RESUME_STORAGE_KEY = 'carhub_resume_positions_v1';
+
+function readMixResumePosition(videoId: string): number {
+  if (!videoId || videoId === 'offline_standby') return 0;
+  try {
+    const raw = localStorage.getItem(MIX_RESUME_STORAGE_KEY);
+    if (!raw) return 0;
+    const map = JSON.parse(raw);
+    const entry = map?.[videoId];
+    if (entry && typeof entry.t === 'number' && entry.t >= 20) {
+      return entry.t;
+    }
+  } catch {}
+  return 0;
+}
+
+function saveMixResumePosition(videoId: string, timeSec: number, durationSec: number): void {
+  if (!videoId || videoId === 'offline_standby') return;
+  if (!Number.isFinite(durationSec) || durationSec < 480) return; // Chỉ nhớ cho mix dài / podcast >= 8 phút
+  try {
+    const raw = localStorage.getItem(MIX_RESUME_STORAGE_KEY);
+    const map: Record<string, { t: number; u: number }> = raw ? JSON.parse(raw) : {};
+    if (durationSec - timeSec <= 18) {
+      if (map[videoId]) {
+        delete map[videoId];
+        localStorage.setItem(MIX_RESUME_STORAGE_KEY, JSON.stringify(map));
+      }
+      return;
+    }
+    if (timeSec < 20) return;
+    map[videoId] = { t: Math.floor(timeSec), u: Date.now() };
+    const entries = Object.entries(map).sort((a, b) => (b[1]?.u || 0) - (a[1]?.u || 0)).slice(0, 30);
+    localStorage.setItem(MIX_RESUME_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {}
+}
+
+function clearMixResumePosition(videoId: string): void {
+  if (!videoId) return;
+  try {
+    const raw = localStorage.getItem(MIX_RESUME_STORAGE_KEY);
+    if (!raw) return;
+    const map = JSON.parse(raw);
+    if (map && map[videoId]) {
+      delete map[videoId];
+      localStorage.setItem(MIX_RESUME_STORAGE_KEY, JSON.stringify(map));
+    }
+  } catch {}
+}
 
 interface VideoPlayerProps {
   streamData: StreamData;
@@ -201,9 +256,9 @@ interface VideoPlayerProps {
   onRemoveSavedPlace: (id: string) => void;
   incomingNavTarget: PendingNavTarget | null;
   onConsumeIncomingNav: () => void;
-  // Upgrade #7: Multi-Source (YouTube + SoundCloud)
-  musicSource: MusicSource;
-  onChangeMusicSource: (source: MusicSource) => void;
+  // Upgrade #7: CarPlay Turbo Mode (Zero-Blur GPU + WebGL DPR optimization)
+  turboMode?: boolean;
+  onToggleTurboMode?: () => void;
   // Upgrade #8: VF5 Tools, Voice Assistant, Co-Pilot Remote & Sync Extras
   syncPullNonce?: number;
   movieCommand?: MovieExternalCommand | null;
@@ -280,8 +335,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   onRemoveSavedPlace,
   incomingNavTarget,
   onConsumeIncomingNav,
-  musicSource,
-  onChangeMusicSource,
+  turboMode = false,
+  onToggleTurboMode,
   syncPullNonce = 0,
   movieCommand = null,
   tvChannelCommand = null,
@@ -311,12 +366,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const cockpitTvRectRef = useRef<VideoSlotRect | null>(null);
 
   const isOfflineStandby = streamData.id === 'offline_standby';
-  const isSoundCloudTrack =
-    !isOfflineStandby && (streamData.source === 'soundcloud' || streamData.id.startsWith('sc_'));
-  const isSoundCloudTrackRef = useRef<boolean>(isSoundCloudTrack);
-  isSoundCloudTrackRef.current = isSoundCloudTrack;
 
-  const activeAudioSourceRef = useRef<'soundcloud' | 'youtube' | 'none'>('none');
+  const activeAudioSourceRef = useRef<'youtube' | 'none'>('none');
   const ytVideoActiveRef = useRef<boolean>(false);
   const ytAudioHlsFallbackTriedRef = useRef<string>('');
   const lastTrackIdRef = useRef<string>('');
@@ -324,6 +375,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const consecutiveErrorsRef = useRef<number>(0);
   const errorSkipTimerRef = useRef<number | null>(null);
   const lastManualSeekAtRef = useRef<number>(0);
+  const lastTimeUiSyncRef = useRef<number>(0);
+  const lastResumeSaveAtRef = useRef<number>(0);
+  const isSyncedLyricsVisibleRef = useRef<boolean>(false);
   const failActiveTrackRef = useRef<((msg: string) => void) | null>(null);
   const triggerYtAudioHlsFallbackRef = useRef<(() => void) | null>(null);
 
@@ -437,7 +491,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [clockTime, setClockTime] = useState<string>('');
 
   const isVideoMode = viewMode === 'classic';
-  const effectiveVideoMode = isVideoMode && !isSoundCloudTrack;
+  const effectiveVideoMode = isVideoMode;
   const effectiveVideoModeRef = useRef<boolean>(effectiveVideoMode);
   effectiveVideoModeRef.current = effectiveVideoMode;
   const isNowPlayingView = railSection === 'nowPlaying';
@@ -498,8 +552,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, [streamData.id]);
 
   const handleToggleCockpitViewMode = useCallback(() => {
+    if (!isOfflineStandby) {
+      const activeEl = ytVideoActiveRef.current ? ytVideoRef.current : audioRef.current;
+      const t = activeEl && isFinite(activeEl.currentTime) ? activeEl.currentTime : currentTimeRef.current;
+      modeHandoffRef.current = {
+        videoId: streamData.id,
+        time: t > 0.25 ? t : 0,
+        shouldPlay: isPlayingRef.current || Boolean(activeEl && !activeEl.paused),
+      };
+    }
     onViewModeChange(isVideoMode ? 'ytmusic' : 'classic');
-  }, [isVideoMode, onViewModeChange]);
+  }, [isOfflineStandby, streamData.id, isVideoMode, onViewModeChange]);
 
   const handleOpenFullTv = useCallback(() => {
     setIsTvSessionActive(true);
@@ -680,7 +743,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     customHazards
   );
 
-  // Đồng bộ tốc độ xe vào DSP Speed-Sensitive Volume (áp dụng cho cả YouTube HomeServer + SoundCloud!)
+  // Đồng bộ tốc độ xe vào DSP Speed-Sensitive Volume (áp dụng trực tiếp cho YouTube Note 8 HomeServer!)
   useEffect(() => {
     updateGlobalEqSpeed(telemetry.speedKmh, [audioRef.current, ytVideoRef.current]);
   }, [telemetry.speedKmh]);
@@ -844,7 +907,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, [clearFullscreenTimers, onChangeRailSection]);
 
   const captureModeHandoff = useCallback(() => {
-    if (isSoundCloudTrackRef.current || isOfflineStandby) return;
+    if (isOfflineStandby) return;
     const activeEl = ytVideoActiveRef.current ? ytVideoRef.current : audioRef.current;
     const t = activeEl && isFinite(activeEl.currentTime) ? activeEl.currentTime : currentTimeRef.current;
     modeHandoffRef.current = {
@@ -882,32 +945,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setCockpitTvMode(false);
     setCockpitNewsMode(false);
     newsControllerRef.current?.pauseNews();
-    if (isSoundCloudTrack) {
-      if (musicSource === 'soundcloud') {
-        onChangeMusicSource('youtube');
-        onViewModeChange('classic');
-        showToast('🎬 Đã chuyển sang chế độ Video YouTube');
-      } else {
-        onViewModeChange('classic');
-        showToast('☁️ Bài đang phát từ SoundCloud (chỉ âm thanh) — hãy chọn bài YouTube để xem Video');
-      }
-      return;
-    }
     if (!isVideoMode) {
       captureModeHandoff();
       onViewModeChange('classic');
     }
-  }, [isSoundCloudTrack, musicSource, onChangeMusicSource, onViewModeChange, isVideoMode, showToast, captureModeHandoff]);
+  }, [onViewModeChange, isVideoMode, captureModeHandoff]);
 
   const enterPureVideoFullscreen = useCallback(
     (returnSection?: RailSection) => {
-      if (isSoundCloudTrack && musicSource !== 'soundcloud') {
-        showToast('☁️ Bài hiện tại là SoundCloud (chỉ âm thanh) — hãy chọn bài YouTube để xem toàn màn hình');
-        return;
-      }
-      if (isSoundCloudTrack && musicSource === 'soundcloud') {
-        onChangeMusicSource('youtube');
-      }
       fullscreenReturnSectionRef.current = returnSection ?? railSection;
       setIsTvSessionActive(false);
       setCockpitTvMode(false);
@@ -933,15 +978,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       } catch {}
     },
     [
-      isSoundCloudTrack,
-      musicSource,
-      onChangeMusicSource,
       railSection,
       isVideoMode,
       onViewModeChange,
       onChangeRailSection,
       armFsCornerAutoDim,
-      showToast,
+      captureModeHandoff,
     ]
   );
 
@@ -956,13 +998,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const handleOpenFullVideo = useCallback(() => {
     enterPureVideoFullscreen('cockpit');
   }, [enterPureVideoFullscreen]);
-
-  // Nếu đang Fullscreen Video mà chuyển sang bài SoundCloud -> tự thoát Fullscreen gọn gàng
-  useEffect(() => {
-    if (isFullscreen && isSoundCloudTrack) {
-      exitPureVideoFullscreen();
-    }
-  }, [isFullscreen, isSoundCloudTrack, exitPureVideoFullscreen]);
 
   useEffect(() => clearFullscreenTimers, [clearFullscreenTimers]);
 
@@ -1004,8 +1039,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         setLyricsData(null);
       }
 
-      const lyricsLookupId = isSoundCloudTrack ? '' : streamData.id;
-      fetchSyncedLyrics(lyricsLookupId, streamData.title, streamData.uploader, {
+      fetchSyncedLyrics(streamData.id, streamData.title, streamData.uploader, {
         durationSec: streamData.duration || 0,
         prefer,
         forceRefresh,
@@ -1031,7 +1065,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           }
         });
     },
-    [streamData.id, streamData.title, streamData.uploader, streamData.duration, isSoundCloudTrack, showToast]
+    [streamData.id, streamData.title, streamData.uploader, streamData.duration, showToast]
   );
 
   useEffect(() => {
@@ -1041,9 +1075,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
   }, [loadLyricsForCurrentTrack]);
 
-  // Upgrade #1: Tải phân đoạn SponsorBlock & Non-Music Intro/Outro (chỉ cho YouTube)
+  // Upgrade #1: Tải phân đoạn SponsorBlock & Non-Music Intro/Outro cho YouTube
   useEffect(() => {
-    if (!streamData.id || isSoundCloudTrack) {
+    if (!streamData.id || isOfflineStandby) {
       setSponsorSegments([]);
       return;
     }
@@ -1060,7 +1094,36 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [streamData.id, isSoundCloudTrack]);
+  }, [streamData.id, isOfflineStandby]);
+
+  // Theo dõi xem Lời bài hát Karaoke có đang hiển thị trên màn hình không -> tự hạ nhịp re-render timeUpdate về 1Hz khi không hiện lời!
+  isSyncedLyricsVisibleRef.current = Boolean(
+    lyricsData?.isSynced &&
+      !effectiveVideoMode &&
+      ((isCockpitView && !cockpitTvMode && !cockpitNewsMode) ||
+        (isNowPlayingView && musicRightTab === 'lyrics'))
+  );
+
+  const handleMediaTimeTick = useCallback(
+    (rawTime: number, rawDuration?: number) => {
+      const now = Date.now();
+      if (now - lastManualSeekAtRef.current <= 650) return;
+      const minIntervalMs = isSyncedLyricsVisibleRef.current ? 260 : 950;
+      if (now - lastTimeUiSyncRef.current >= minIntervalMs) {
+        lastTimeUiSyncRef.current = now;
+        setCurrentTime(rawTime || 0);
+      }
+      if (now - lastResumeSaveAtRef.current >= 5000) {
+        lastResumeSaveAtRef.current = now;
+        const dur =
+          rawDuration && Number.isFinite(rawDuration) && rawDuration > 0
+            ? rawDuration
+            : streamData.duration || 0;
+        saveMixResumePosition(streamData.id, rawTime || 0, dur);
+      }
+    },
+    [streamData.id, streamData.duration]
+  );
 
   // Xác định câu hát đang phát
   const effectiveTime = dragTime !== null ? dragTime : currentTime;
@@ -1130,13 +1193,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, []);
 
   const getActiveMediaEl = useCallback((): HTMLMediaElement | null => {
-    if (!isSoundCloudTrackRef.current && ytVideoActiveRef.current && ytVideoRef.current) {
+    if (ytVideoActiveRef.current && ytVideoRef.current) {
       return ytVideoRef.current;
     }
     return audioRef.current;
   }, []);
 
-  // Zero-Iframe Native Media Engine: SoundCloud <audio> + YouTube Note 8 HomeServer (Audio M4A/HLS <-> 720p HLS Video)
+  // Zero-Iframe Native Media Engine: YouTube Note 8 HomeServer (Audio AAC/HLS <-> Adaptive 4K HLS Video + Auto-Resume Mix)
   useEffect(() => {
     const isSameTrackSwitch =
       lastTrackIdRef.current === streamData.id &&
@@ -1145,8 +1208,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     modeHandoffRef.current = null;
     lastTrackIdRef.current = streamData.id;
 
+    const savedMixResume =
+      !handoff && (streamData.duration === 0 || streamData.duration >= 480)
+        ? readMixResumePosition(streamData.id)
+        : 0;
+    const initialSeekTime = handoff?.time || savedMixResume || 0;
+
     if (!handoff) {
-      setCurrentTime(0);
+      setCurrentTime(savedMixResume > 0 ? savedMixResume : 0);
       setDragTime(null);
       setDuration(streamData.duration || 0);
     }
@@ -1189,8 +1258,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     failActiveTrackRef.current = failActiveTrack;
     triggerYtAudioHlsFallbackRef.current = null;
 
+    let announcedMixResume = false;
     const applyHandoffAndPlay = (el: HTMLMediaElement) => {
-      const seekTime = handoff?.time || 0;
+      const seekTime = initialSeekTime;
       const runPlay = () => {
         if (controller.signal.aborted) return;
         if (!shouldAutoPlay) {
@@ -1206,6 +1276,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               setEmbedError(null);
               setIsPlaying(true);
               setIsBuffering(false);
+              if (savedMixResume >= 20 && !announcedMixResume) {
+                announcedMixResume = true;
+                showToast(`Phát tiếp từ ${formatSeconds(savedMixResume)}`);
+              }
             }
           })
           .catch((err: any) => {
@@ -1242,9 +1316,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     const startYoutubeAudio = (resumeAt = 0) => {
       teardownYoutubeVideo();
-      teardownAudio();
+      if (audioHlsRef.current) {
+        try {
+          audioHlsRef.current.destroy();
+        } catch {}
+        audioHlsRef.current = null;
+      }
       const audio = audioRef.current;
       if (!audio || controller.signal.aborted) return;
+      // Không gọi removeAttribute('src') + load() trước khi gán src mới để tránh sự kiện error rỗng bất đồng bộ làm nhảy nhầm sang HLS!
       activeAudioSourceRef.current = 'youtube';
       setIsBuffering(true);
 
@@ -1256,15 +1336,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         }
         ytAudioHlsFallbackTriedRef.current = streamData.id;
         const hlsUrl = getYoutubeAudioHlsUrl(streamData.id);
-        const canNativeHls =
-          audio.canPlayType('application/vnd.apple.mpegurl') !== '' ||
-          audio.canPlayType('application/x-mpegURL') !== '';
-        if (canNativeHls) {
-          audio.src = hlsUrl;
-          audio.load();
-          applyHandoffAndPlay(audio);
-          return;
-        }
         try {
           const { default: Hls } = await import('hls.js');
           if (controller.signal.aborted) return;
@@ -1279,19 +1350,28 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             hls.on(Hls.Events.ERROR, (_ev: any, data: any) => {
               if (data?.fatal) failActiveTrack('Luồng âm thanh YouTube bị gián đoạn');
             });
-          } else {
-            failActiveTrack('Trình duyệt không hỗ trợ luồng HLS dự phòng');
+            return;
           }
-        } catch {
-          failActiveTrack('Không khởi tạo được luồng nhạc YouTube');
+        } catch {}
+
+        const canNativeHls =
+          audio.canPlayType('application/vnd.apple.mpegurl') !== '' ||
+          audio.canPlayType('application/x-mpegURL') !== '';
+        if (canNativeHls) {
+          audio.src = hlsUrl;
+          audio.load();
+          applyHandoffAndPlay(audio);
+          return;
         }
+        failActiveTrack('Trình duyệt không hỗ trợ luồng nhạc dự phòng');
       };
 
       triggerYtAudioHlsFallbackRef.current = () => {
         void loadHlsAudioFallback();
       };
 
-      audio.src = getYoutubeAudioStreamUrl(streamData.id, 'aac');
+      const targetUrl = getYoutubeAudioStreamUrl(streamData.id, 'aac');
+      audio.src = targetUrl;
       audio.load();
       if (resumeAt > 0.25 && !handoff) {
         const onMeta = () => {
@@ -1306,65 +1386,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     setIsBuffering(true);
 
-    // 1. NGUỒN SOUNDCLOUD (Native <audio> MP3 / iOS Native HLS / Lazy hls.js)
-    if (isSoundCloudTrack) {
-      teardownYoutubeVideo();
-      teardownAudio();
-      activeAudioSourceRef.current = 'soundcloud';
-
-      (async () => {
-        const info = await resolveSoundCloudStream(streamData.id, controller.signal);
-        if (controller.signal.aborted) return;
-        if (!info?.streamUrl) {
-          failActiveTrack('Không tải được luồng nhạc SoundCloud');
-          return;
-        }
-        if (info.duration > 0) setDuration(info.duration);
-
-        const audio = audioRef.current;
-        if (!audio) return;
-
-        const canPlayNativeHls =
-          audio.canPlayType('application/vnd.apple.mpegurl') !== '' ||
-          audio.canPlayType('application/x-mpegURL') !== '';
-
-        if (info.protocol === 'progressive' || canPlayNativeHls) {
-          audio.src = info.streamUrl;
-          audio.load();
-          applyHandoffAndPlay(audio);
-        } else {
-          try {
-            const { default: Hls } = await import('hls.js');
-            if (controller.signal.aborted) return;
-            if (Hls.isSupported()) {
-              const hls = new Hls({ maxBufferLength: 20, maxMaxBufferLength: 40 });
-              audioHlsRef.current = hls;
-              hls.loadSource(info.streamUrl);
-              hls.attachMedia(audio);
-              hls.on(Hls.Events.MANIFEST_PARSED, () => {
-                if (!controller.signal.aborted) applyHandoffAndPlay(audio);
-              });
-              hls.on(Hls.Events.ERROR, (_ev: any, data: any) => {
-                if (data?.fatal) {
-                  failActiveTrack('Luồng SoundCloud HLS gián đoạn');
-                }
-              });
-            } else {
-              failActiveTrack('Trình duyệt không hỗ trợ luồng HLS SoundCloud');
-            }
-          } catch {
-            failActiveTrack('Không khởi tạo được bộ phát SoundCloud');
-          }
-        }
-      })();
-
-      return () => {
-        controller.abort();
-        failActiveTrackRef.current = null;
-      };
-    }
-
-    // 2. NGUỒN YOUTUBE CHẾ ĐỘ NGHE NHẠC (Note 8 HomeServer M4A 128kbps + 2GB UFS Cache, 0% iframe)
+    // 1. NGUỒN YOUTUBE CHẾ ĐỘ NGHE NHẠC (Note 8 HomeServer AAC 128kbps + 2GB UFS Cache, 0% iframe)
     if (!effectiveVideoMode) {
       startYoutubeAudio();
       return () => {
@@ -1374,7 +1396,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       };
     }
 
-    // 3. NGUỒN YOUTUBE CHẾ ĐỘ VIDEO (Note 8 HomeServer Adaptive HLS: 360p -> 720p -> 1080p -> 2K -> 4K, 0% iframe)
+    // 2. NGUỒN YOUTUBE CHẾ ĐỘ VIDEO (Note 8 HomeServer Adaptive HLS: 240p -> 1080p -> 2K -> 4K, 0% iframe)
     teardownAudio();
     teardownYoutubeVideo();
     setVideoQualityLevels([]);
@@ -1419,7 +1441,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               abrBandWidthFactor: 0.9,
               abrBandWidthUpFactor: 0.8,
               startLevel: -1,
-              startPosition: handoff?.time && handoff.time > 0.25 ? handoff.time : -1,
+              startPosition: initialSeekTime > 0.25 ? initialSeekTime : -1,
             });
             ytVideoHlsRef.current = hls;
             let codecFallbackApplied = false;
@@ -1506,7 +1528,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     streamData.id,
     streamData.duration,
     isOfflineStandby,
-    isSoundCloudTrack,
     effectiveVideoMode,
     teardownAudio,
     teardownYoutubeVideo,
@@ -1553,7 +1574,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
       // iOS Safari native HLS: reload cleanly at the exact current second with new ?max= cap
       const video = ytVideoRef.current;
-      if (video && ytVideoActiveRef.current && !isSoundCloudTrackRef.current) {
+      if (video && ytVideoActiveRef.current) {
         const curT = isFinite(video.currentTime) ? video.currentTime : currentTimeRef.current;
         const wasPlaying = !video.paused;
         const maxH = choice === 'auto' ? 2160 : choice;
@@ -2096,10 +2117,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     uiScale === 'compact'
       ? '92%'
       : uiScale === 'normal'
-      ? '106%'
+      ? '108%'
       : uiScale === 'large'
-      ? '122%'
-      : '138%';
+      ? '124%'
+      : uiScale === 'xlarge'
+      ? '140%'
+      : '158%';
   const safeDuration = duration > 0 ? duration : 0;
   const displayedTime = dragTime !== null ? dragTime : currentTime;
   const progressPercent =
@@ -2151,10 +2174,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       {/* AUDIO NATIVE DUY NHẤT CHO BÁO AUDIO BÁO MỚI (0ms reload khi chuyển giữa Báo Audio <-> Cockpit!) */}
       <audio ref={newsController.audioRef} playsInline preload="auto" className="hidden" />
 
-      {/* AUDIO NATIVE DUY NHẤT CHO YOUTUBE MUSIC (Note 8 HomeServer M4A/HLS) & SOUNDCLOUD + DSP Equalizer 5 băng tần */}
+      {/* AUDIO NATIVE DUY NHẤT CHO YOUTUBE MUSIC (Note 8 HomeServer AAC/HLS) + DSP Equalizer 5 băng tần */}
       <audio
         ref={audioRef}
-        crossOrigin={!isSoundCloudTrack || isEqProcessingActive(eqSettings) ? 'anonymous' : undefined}
+        crossOrigin="anonymous"
         playsInline
         preload="auto"
         className="hidden"
@@ -2181,21 +2204,23 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         }}
         onError={() => {
           if (activeAudioSourceRef.current === 'none' || audioHlsRef.current) return;
-          if (activeAudioSourceRef.current === 'youtube' && triggerYtAudioHlsFallbackRef.current) {
+          const curSrc = audioRef.current?.getAttribute('src') || '';
+          if (!curSrc) return;
+          if (
+            activeAudioSourceRef.current === 'youtube' &&
+            curSrc.includes('/api/stream/') &&
+            triggerYtAudioHlsFallbackRef.current
+          ) {
             triggerYtAudioHlsFallbackRef.current();
             return;
           }
-          failActiveTrackRef.current?.(
-            activeAudioSourceRef.current === 'soundcloud'
-              ? 'Luồng nhạc SoundCloud gặp lỗi phát'
-              : 'Luồng nhạc YouTube từ HomeServer gặp lỗi phát'
-          );
+          failActiveTrackRef.current?.('Luồng nhạc YouTube từ HomeServer gặp lỗi phát');
         }}
         onTimeUpdate={() => {
           if (activeAudioSourceRef.current === 'none') return;
           const a = audioRef.current;
-          if (a && Date.now() - lastManualSeekAtRef.current > 650) {
-            setCurrentTime(a.currentTime || 0);
+          if (a) {
+            handleMediaTimeTick(a.currentTime || 0, a.duration);
           }
         }}
         onLoadedMetadata={() => {
@@ -2207,6 +2232,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         }}
         onEnded={() => {
           if (activeAudioSourceRef.current === 'none') return;
+          clearMixResumePosition(streamData.id);
           setIsPlaying(false);
           setIsBuffering(false);
           if (repeatModeRef.current === 'one' && audioRef.current) {
@@ -2248,13 +2274,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
       )}
 
-      {/* NỀN ÁNH SÁNG ĐỘNG (Tự đồng bộ Sáng / Tối theo lớp bản đồ & chế độ Ngày/Đêm!) */}
-      {!isFullscreen && (
+      {/* NỀN TĨNH NHẸ KHI XEM NOW PLAYING (TỰ TẮT HOÀN TOÀN TRONG COCKPIT & CHẾ ĐỘ TURBO CARPLAY ĐỂ 0% TẢI GPU BLUR!) */}
+      {!isFullscreen && !isCockpitView && !turboMode && (
         <>
           <div
             key={`bg-${streamData.id}`}
-            className={`absolute inset-0 pointer-events-none blur-3xl animate-ambient-drift transition-opacity duration-500 ${
-              isLightTheme ? 'opacity-18' : 'opacity-35'
+            className={`absolute inset-0 pointer-events-none blur-2xl ${
+              isLightTheme ? 'opacity-15' : 'opacity-25'
             }`}
             style={{
               backgroundImage: `url(${streamData.thumbnailUrl})`,
@@ -2263,10 +2289,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             }}
           />
           <div
-            className={`absolute inset-0 pointer-events-none transition-colors duration-500 ${
+            className={`absolute inset-0 pointer-events-none ${
               isLightTheme
-                ? 'bg-gradient-to-br from-[#eef2f7]/88 via-[#e8edf5]/90 to-[#dde5f0]/94'
-                : 'bg-gradient-to-br from-[#070a12]/80 via-[#070a12]/82 to-[#05070e]/94'
+                ? 'bg-[#e8edf5]/88'
+                : 'bg-[#070a12]/85'
             }`}
           />
         </>
@@ -2277,7 +2303,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         <div
           className={`fixed ${
             dockMode === 'top' && !isFullscreen ? 'top-[4.5rem] short:top-[4.1rem]' : 'top-3'
-          } left-1/2 -translate-x-1/2 z-[230] backdrop-blur-xl px-4 py-2 rounded-full text-xs sm:text-sm font-bold flex items-center gap-2 shadow-2xl border pointer-events-none max-w-[90vw] ${theme.toast}`}
+          } left-1/2 -translate-x-1/2 z-[230] px-4 py-2 rounded-full text-xs sm:text-sm font-bold flex items-center gap-2 shadow-2xl border pointer-events-none max-w-[90vw] ${theme.toast}`}
         >
           <ShieldCheck className="w-4 h-4 text-rose-400 shrink-0" />
           <span className="truncate">{hardwareNotice}</span>
@@ -2291,14 +2317,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           onClick={() => onChangeRailSection('cockpit')}
           className={`fixed ${
             dockMode === 'top' && !isDockCollapsed ? 'top-[4.5rem] short:top-[4.1rem]' : 'top-2'
-          } left-1/2 -translate-x-1/2 z-40 max-w-[min(360px,calc(100vw-6rem))] px-3 py-1.5 rounded-full border backdrop-blur-2xl shadow-2xl flex items-center gap-2 active:scale-95 transition ${
+          } left-1/2 -translate-x-1/2 z-40 max-w-[min(360px,calc(100vw-6rem))] px-3 py-1.5 rounded-full border shadow-2xl flex items-center gap-2 active:scale-95 transition ${
             telemetry.roadInfo?.speedLimit &&
             telemetry.speedKmh !== null &&
             telemetry.speedKmh >= telemetry.roadInfo.speedLimit + 5
-              ? 'bg-rose-600/95 border-rose-300 text-white animate-pulse'
+              ? 'bg-rose-600 border-rose-300 text-white animate-pulse'
               : isLightTheme
               ? 'bg-blue-600 border-blue-500 text-white hover:bg-blue-700'
-              : 'bg-sky-950/94 border-sky-400/60 text-white hover:bg-sky-900'
+              : 'bg-sky-950 border-sky-400/60 text-white hover:bg-sky-900'
           }`}
         >
           <span className="px-1.5 py-0.5 rounded-md bg-black/35 font-mono text-xs font-black text-emerald-300 shrink-0">
@@ -2321,10 +2347,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       {!isFullscreen && isDockCollapsed && (
         <button
           type="button"
-          onClick={() => setIsDockCollapsed(false)}
+          onClick={() => {
+            setIsDockCollapsed(false);
+            window.requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
+          }}
           aria-label="Mở lại menu nổi CarHub"
           title="Hiện menu nổi (Cockpit • Tìm • Menu • QR)"
-          className={`fixed z-40 border-2 backdrop-blur-2xl shadow-2xl flex items-center justify-center gap-1 active:scale-95 transition ${
+          className={`fixed z-40 border-2 shadow-2xl flex items-center justify-center gap-1 active:scale-95 transition ${
             dockMode === 'right'
               ? 'right-0 top-1/2 -translate-y-1/2 pl-1.5 pr-1 py-3.5 rounded-l-2xl border-r-0 flex-col'
               : dockMode === 'top'
@@ -2332,8 +2361,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               : 'bottom-0 left-1/2 -translate-x-1/2 px-4 py-1.5 rounded-t-2xl border-b-0 flex-row'
           } ${
             isLightTheme
-              ? 'bg-white/92 border-slate-300 text-slate-900'
-              : 'bg-[#0b101d]/88 border-white/25 text-white'
+              ? 'bg-white border-slate-300 text-slate-900'
+              : 'bg-[#0b101d] border-white/25 text-white'
           }`}
         >
           {dockMode === 'right' ? (
@@ -2343,7 +2372,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           ) : (
             <ChevronUp className="w-4 h-4 shrink-0" />
           )}
-          <span className="text-[10px] font-black leading-none">Menu</span>
+          <span className="text-[0.65rem] font-black leading-none">Menu</span>
           {remoteHost && remoteHost.pendingDevices.length > 0 && (
             <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping" />
           )}
@@ -2353,7 +2382,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       {!isFullscreen && !isDockCollapsed && (
         <aside
           aria-label="Menu nổi nhanh CarHub"
-          className={`fixed z-40 border-2 backdrop-blur-2xl shadow-2xl transition-all ${
+          className={`fixed z-40 border-2 shadow-2xl transition-all ${
             dockMode === 'right'
               ? 'right-2 top-1/2 -translate-y-1/2 flex flex-col items-center gap-1.5 p-1.5 rounded-3xl'
               : dockMode === 'top'
@@ -2361,8 +2390,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               : 'bottom-2 left-1/2 -translate-x-1/2 max-w-[96vw] flex flex-row items-center gap-1.5 sm:gap-2 px-2 py-1.5 rounded-full'
           } ${
             isLightTheme
-              ? 'bg-white/90 border-slate-300/95 text-slate-900'
-              : 'bg-[#0b101d]/85 border-white/25 text-white'
+              ? 'bg-white border-slate-300 text-slate-900'
+              : 'bg-[#0b101d] border-white/25 text-white'
           }`}
         >
           {/* Nút 1: Cockpit */}
@@ -2487,7 +2516,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           {/* Nút thu gọn sát mép màn hình (1 chạm giải phóng 100% tầm nhìn khi xem phim/bản đồ/TV) */}
           <button
             type="button"
-            onClick={() => setIsDockCollapsed(true)}
+            onClick={() => {
+              setIsDockCollapsed(true);
+              window.requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
+            }}
             aria-label="Thu gọn menu nổi sát mép"
             title="Ẩn gọn sát mép"
             className={`${
@@ -2507,20 +2539,24 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </aside>
       )}
 
-      {/* THẺ GHÉP NỐI 0-CHẠM CHO MÀN HÌNH KHÔNG CẢM ỨNG (?notouch=1 -> tự hiện QR+PIN, tự ẩn ngay khi điện thoại kết nối!) */}
-      <NoTouchPairingOverlay
-        enabled={Boolean(noTouchMode)}
-        isFullscreen={isFullscreen}
-        isLightTheme={isLightTheme}
-        remoteHost={remoteHost}
-      />
+      {/* THẺ GHÉP NỐI 0-CHẠM CHO MÀN HÌNH KHÔNG CẢM ỨNG (?notouch=1 -> Lazy-loaded, không tốn 1KB JS nào khi tắt!) */}
+      {noTouchMode && (
+        <Suspense fallback={null}>
+          <LazyNoTouchPairingOverlay
+            enabled={Boolean(noTouchMode)}
+            isFullscreen={isFullscreen}
+            isLightTheme={isLightTheme}
+            remoteHost={remoteHost}
+          />
+        </Suspense>
+      )}
 
-      {/* BANNER DUYỆT THIẾT BỊ ĐIỆN THOẠI MỚI 1 CHẠM (Hiển thị ngay trên Cockpit kể cả khi đã đóng bảng QR!) */}
+      {/* BANNER DUYỆT THIẾT BỊ ĐIỆN THOẠI MỚI 1 CHẠM */}
       {!isFullscreen && remoteHost && remoteHost.pendingDevices.length > 0 && (
         <div
           className={`fixed ${
             dockMode === 'top' && !isDockCollapsed ? 'top-[4.5rem]' : 'top-2.5'
-          } left-1/2 -translate-x-1/2 z-[110] w-[min(94vw,30rem)] rounded-2xl border-2 border-amber-400/70 bg-slate-950/95 text-white backdrop-blur-2xl shadow-2xl px-3.5 py-2.5 flex items-center justify-between gap-2.5 animate-ios-sheet-in`}
+          } left-1/2 -translate-x-1/2 z-[110] w-[min(94vw,30rem)] rounded-2xl border-2 border-amber-400/70 bg-slate-950 text-white shadow-2xl px-3.5 py-2.5 flex items-center justify-between gap-2.5 animate-ios-sheet-in`}
         >
           <div className="min-w-0 flex-1">
             <p className="text-xs sm:text-sm font-black text-amber-300 truncate">
@@ -2571,11 +2607,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       {showAppLauncher && !isFullscreen && (
         <div
           onClick={() => setShowAppLauncher(false)}
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-3"
+          className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-3"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-[34rem] max-h-[90dvh] overflow-y-auto no-scrollbar rounded-3xl border p-4 space-y-3.5 shadow-2xl animate-ios-sheet-in ${theme.cardElevated}`}
+            className={`w-full max-w-[36rem] max-h-[92dvh] overflow-y-auto no-scrollbar rounded-3xl border p-3.5 space-y-2.5 shadow-2xl animate-ios-sheet-in ${theme.cardElevated}`}
           >
             <div className="flex items-center justify-between gap-2">
               <div>
@@ -2689,11 +2725,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       app.onClick();
                       setShowAppLauncher(false);
                     }}
-                    className={`min-h-[4.75rem] rounded-2xl border px-2 py-2.5 flex flex-col items-center justify-center gap-1.5 active:scale-95 transition ${
+                    className={`min-h-[3.85rem] rounded-2xl border px-2 py-2 flex flex-col items-center justify-center gap-1 active:scale-95 transition ${
                       app.active ? app.activeClass : theme.itemIdle
                     }`}
                   >
-                    <Icon className="w-6 h-6 shrink-0" />
+                    <Icon className="w-5 h-5 shrink-0" />
                     <span className="text-xs font-extrabold text-center leading-tight line-clamp-1">
                       {app.label}
                     </span>
@@ -2707,9 +2743,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   setShowAppLauncher(false);
                   onOpenSearchModal(false);
                 }}
-                className={`min-h-[4.75rem] rounded-2xl border px-2 py-2.5 flex flex-col items-center justify-center gap-1.5 active:scale-95 transition ${theme.itemIdle}`}
+                className={`min-h-[3.85rem] rounded-2xl border px-2 py-2 flex flex-col items-center justify-center gap-1 active:scale-95 transition ${theme.itemIdle}`}
               >
-                <Search className="w-6 h-6 shrink-0" />
+                <Search className="w-5 h-5 shrink-0" />
                 <span className="text-xs font-extrabold text-center leading-tight">
                   Tìm kiếm
                 </span>
@@ -2724,13 +2760,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   setShowAppLauncher(false);
                   onOpenSearchModal(true);
                 }}
-                className={`min-h-[3.25rem] px-3 rounded-xl border text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 active:scale-95 transition ${
+                className={`min-h-[2.8rem] px-2.5 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 active:scale-95 transition ${
                   isLightTheme
                     ? 'bg-rose-50 border-rose-300 text-rose-700'
                     : 'bg-rose-500/20 border-rose-400/50 text-rose-200'
                 }`}
               >
-                <Mic className="w-5 h-5 shrink-0" />
+                <Mic className="w-4 h-4 shrink-0" />
                 <span>Giọng nói</span>
               </button>
 
@@ -2740,13 +2776,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   setShowAppLauncher(false);
                   handleOpenVf5Tools('ev');
                 }}
-                className={`min-h-[3.25rem] px-3 rounded-xl border text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 active:scale-95 transition ${
+                className={`min-h-[2.8rem] px-2.5 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 active:scale-95 transition ${
                   isLightTheme
                     ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
                     : 'bg-emerald-500/20 border-emerald-400/45 text-emerald-300'
                 }`}
               >
-                <Zap className="w-5 h-5 shrink-0" />
+                <Zap className="w-4 h-4 shrink-0" />
                 <span>Tiện ích VF5</span>
               </button>
 
@@ -2761,13 +2797,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       : '☀️ Giao diện & Bản đồ 3D: Chế độ Sáng'
                   );
                 }}
-                className={`min-h-[3.25rem] px-3 rounded-xl border text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 active:scale-95 transition ${
+                className={`min-h-[2.8rem] px-2.5 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 active:scale-95 transition ${
                   isLightTheme
                     ? 'bg-amber-100 border-amber-300 text-amber-800'
                     : 'bg-indigo-500/25 border-indigo-400/50 text-amber-200'
                 }`}
               >
-                {isLightTheme ? <Sun className="w-5 h-5 shrink-0" /> : <Moon className="w-5 h-5 shrink-0" />}
+                {isLightTheme ? <Sun className="w-4 h-4 shrink-0" /> : <Moon className="w-4 h-4 shrink-0" />}
                 <span>{isLightTheme ? 'Đang Sáng' : 'Đang Tối'}</span>
               </button>
 
@@ -2777,19 +2813,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   setShowAppLauncher(false);
                   setShowScalePopover(true);
                 }}
-                className={`min-h-[3.25rem] px-3 rounded-xl border text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 active:scale-95 transition ${theme.iconBtn}`}
+                className={`min-h-[2.8rem] px-2.5 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 active:scale-95 transition ${theme.iconBtn}`}
               >
-                <SlidersHorizontal className="w-5 h-5 shrink-0" />
+                <SlidersHorizontal className="w-4 h-4 shrink-0" />
                 <span>Cỡ chữ ({scaleLabel})</span>
               </button>
             </div>
 
-            {/* Tùy chọn vị trí cụm Menu nổi (cả 3 vị trí đều nổi ẩn gọn gàng, toàn màn hình 100%!) */}
-            <div className={`rounded-2xl border p-2.5 space-y-2 ${theme.well}`}>
-              <p className={`text-[0.7rem] font-extrabold uppercase tracking-wider ${theme.textMuted}`}>
+            {/* Tùy chọn vị trí cụm Menu nổi */}
+            <div className={`rounded-2xl border p-2 space-y-1.5 ${theme.well}`}>
+              <p className={`text-[0.68rem] font-extrabold uppercase tracking-wider ${theme.textMuted}`}>
                 Vị trí cụm Menu nổi (Cockpit • Tìm • Menu • QR)
               </p>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-3 gap-1.5">
                 <button
                   type="button"
                   onClick={() => {
@@ -2797,11 +2833,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     setShowAppLauncher(false);
                     showToast('➡️ Menu nổi bên Phải (Cockpit • Tìm • Menu • QR)');
                   }}
-                  className={`min-h-[3.25rem] px-2 rounded-xl border text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 active:scale-95 transition ${
+                  className={`min-h-[2.55rem] px-2 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 active:scale-95 transition ${
                     dockMode === 'right' ? theme.segActive : theme.itemIdle
                   }`}
                 >
-                  <PanelRight className="w-5 h-5 shrink-0" />
+                  <PanelRight className="w-4 h-4 shrink-0" />
                   <span>Nổi Phải</span>
                 </button>
 
@@ -2812,11 +2848,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     setShowAppLauncher(false);
                     showToast('⬇️ Menu nổi dưới Đáy (Cockpit • Tìm • Menu • QR)');
                   }}
-                  className={`min-h-[3.25rem] px-2 rounded-xl border text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 active:scale-95 transition ${
+                  className={`min-h-[2.55rem] px-2 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 active:scale-95 transition ${
                     dockMode === 'bottom' ? theme.segActive : theme.itemIdle
                   }`}
                 >
-                  <PanelBottom className="w-5 h-5 shrink-0" />
+                  <PanelBottom className="w-4 h-4 shrink-0" />
                   <span>Nổi Dưới</span>
                 </button>
 
@@ -2827,60 +2863,88 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     setShowAppLauncher(false);
                     showToast('⬆️ Menu nổi trên Đầu (Cockpit • Tìm • Menu • QR)');
                   }}
-                  className={`min-h-[3.25rem] px-2 rounded-xl border text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 active:scale-95 transition ${
+                  className={`min-h-[2.55rem] px-2 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 active:scale-95 transition ${
                     dockMode === 'top' ? theme.segActive : theme.itemIdle
                   }`}
                 >
-                  <PanelTop className="w-5 h-5 shrink-0" />
+                  <PanelTop className="w-4 h-4 shrink-0" />
                   <span>Nổi Trên</span>
                 </button>
               </div>
             </div>
-            {/* Công tắc chế độ Màn hình Không Cảm Ứng (điều khiển 100% qua điện thoại + P2P 0ms) */}
-            {onToggleNoTouchMode && (
-              <div className={`rounded-2xl border p-2.5 flex items-center justify-between gap-2.5 ${theme.well}`}>
-                <div className="min-w-0">
-                  <p className={`text-xs font-black flex items-center gap-1.5 ${theme.text}`}>
-                    <Smartphone className="w-4 h-4 text-sky-400 shrink-0" />
-                    <span>Màn hình không cảm ứng (Remote toàn phần)</span>
-                  </p>
-                  <p className={`text-[0.7rem] font-semibold leading-snug mt-0.5 ${theme.textSub}`}>
-                    Tự hiện QR + PIN 4 số khi mở xe — dùng điện thoại điều khiển 100% màn hình (hoặc mở link <span className="font-mono font-bold">/?notouch=1</span>).
-                  </p>
+
+            {/* Hai công tắc tối ưu đặc chủng: Siêu Mượt CarPlay iOS & Màn Không Cảm Ứng (hiển thị gọn ngay trên 1 hàng không cần cuộn!) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {onToggleTurboMode && (
+                <div className={`rounded-2xl border p-2.5 flex items-center justify-between gap-2 ${theme.well}`}>
+                  <div className="min-w-0">
+                    <p className={`text-xs font-black flex items-center gap-1.5 ${theme.text}`}>
+                      <Zap className="w-4 h-4 text-amber-400 shrink-0" />
+                      <span className="truncate">Siêu Mượt CarPlay (Turbo)</span>
+                    </p>
+                    <p className={`text-[0.68rem] font-semibold leading-tight mt-0.5 line-clamp-2 ${theme.textSub}`}>
+                      0% Blur GPU &amp; tối ưu WebGL 60fps trên VF5.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onToggleTurboMode}
+                    className={`min-h-[2.35rem] px-3 rounded-xl border text-xs font-black shrink-0 active:scale-95 transition ${
+                      turboMode
+                        ? 'bg-emerald-500 border-emerald-400 text-slate-950 shadow'
+                        : theme.iconBtn
+                    }`}
+                  >
+                    {turboMode ? 'BẬT' : 'TẮT'}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onToggleNoTouchMode();
-                    setShowAppLauncher(false);
-                  }}
-                  className={`min-h-[2.6rem] px-3.5 rounded-xl border text-xs font-black shrink-0 active:scale-95 transition ${
-                    noTouchMode
-                      ? 'bg-emerald-500 border-emerald-400 text-slate-950 shadow'
-                      : theme.iconBtn
-                  }`}
-                >
-                  {noTouchMode ? 'ĐANG BẬT' : 'BẬT NGAY'}
-                </button>
-              </div>
-            )}
+              )}
+
+              {onToggleNoTouchMode && (
+                <div className={`rounded-2xl border p-2.5 flex items-center justify-between gap-2 ${theme.well}`}>
+                  <div className="min-w-0">
+                    <p className={`text-xs font-black flex items-center gap-1.5 ${theme.text}`}>
+                      <Smartphone className="w-4 h-4 text-sky-400 shrink-0" />
+                      <span className="truncate">Màn không cảm ứng</span>
+                    </p>
+                    <p className={`text-[0.68rem] font-semibold leading-tight mt-0.5 line-clamp-2 ${theme.textSub}`}>
+                      Điều khiển 100% qua QR điện thoại.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleNoTouchMode();
+                      setShowAppLauncher(false);
+                    }}
+                    className={`min-h-[2.35rem] px-3 rounded-xl border text-xs font-black shrink-0 active:scale-95 transition ${
+                      noTouchMode
+                        ? 'bg-emerald-500 border-emerald-400 text-slate-950 shadow'
+                        : theme.iconBtn
+                    }`}
+                  >
+                    {noTouchMode ? 'BẬT' : 'TẮT'}
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}
 
-      {/* BẢNG CHỌN CỠ HIỂN THỊ 4 MỨC TRỰC QUAN (Tối ưu cho màn VF5 bé, màn to, màn dài & điện thoại!) */}
+      {/* BẢNG CHỌN CỠ HIỂN THỊ 5 MỨC TRỰC QUAN (Tối ưu cho màn VF5 8" CarPlay iOS, màn to, màn dài & điện thoại!) */}
       {showScalePopover && !isFullscreen && (
         <div
           onClick={() => setShowScalePopover(false)}
-          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-3"
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-3"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-[22rem] rounded-2xl border p-3.5 space-y-2.5 shadow-2xl animate-ios-sheet-in ${theme.cardElevated}`}
+            className={`w-full max-w-[24rem] rounded-2xl border p-3.5 space-y-2.5 shadow-2xl animate-ios-sheet-in ${theme.cardElevated}`}
           >
             <div className="flex items-center justify-between gap-2">
               <div>
-                <h4 className={`text-sm font-black ${theme.text}`}>Cỡ chữ &amp; Nút cảm ứng</h4>
+                <h4 className={`text-sm font-black ${theme.text}`}>Cỡ chữ &amp; Nút cảm ứng VF5</h4>
                 <p className={`text-xs font-semibold ${theme.textSub}`}>
                   Màn hình hiện tại:{' '}
                   <span className="font-mono font-bold">
@@ -2903,9 +2967,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               {(
                 [
                   { id: 'compact', title: 'Gọn • 92%', desc: 'Máy tính ngồi gần' },
-                  { id: 'normal', title: 'Vừa • 106%', desc: 'iPad / Màn 10–12"' },
-                  { id: 'large', title: 'To VF5 • 122%', desc: 'Khuyên dùng trên xe' },
-                  { id: 'xlarge', title: 'Siêu to • 138%', desc: 'Dễ bấm & nhìn xa' },
+                  { id: 'normal', title: 'Vừa • 108%', desc: 'iPad / Màn 11–13"' },
+                  { id: 'large', title: 'Rõ • 124%', desc: 'Màn Android 9–10"' },
+                  { id: 'xlarge', title: 'To VF5 • 140%', desc: 'Chuẩn CarPlay 8" VF5' },
+                  { id: 'carplay', title: 'Siêu Đại • 158%', desc: 'Nút & chữ cực đại dễ chạm' },
                 ] as const
               ).map((opt) => {
                 const active = uiScale === opt.id;
@@ -2950,12 +3015,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           isFullscreen
             ? 'p-0'
             : `p-2.5 sm:p-3.5 md:p-4 short:p-2 vshort:p-1.5 ${
-                !isDockCollapsed && !isCockpitView
+                !isDockCollapsed
                   ? dockMode === 'right'
-                    ? 'sm:pr-[5.1rem]'
+                    ? 'car:pr-[5.5rem] sm:pr-[5.5rem] short:pr-[5.25rem] vshort:pr-[5.15rem]'
                     : dockMode === 'bottom'
-                    ? 'pb-[4.6rem]'
-                    : 'pt-[4.6rem]'
+                    ? 'pb-[4.5rem]'
+                    : 'pt-[4.5rem]'
                   : ''
               }`
         }`}
@@ -3024,7 +3089,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   </button>
                 </div>
 
-                {!isSoundCloudTrack && effectiveVideoMode && (
+                {effectiveVideoMode && (
                   <div className="relative shrink-0">
                     <button
                       type="button"
@@ -3047,7 +3112,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                         className={`absolute right-0 top-[calc(100%+6px)] z-50 w-48 rounded-2xl border p-1.5 shadow-2xl ${
                           isLightTheme
                             ? 'bg-white border-slate-200 text-slate-900'
-                            : 'bg-slate-900/95 border-white/15 text-white backdrop-blur-xl'
+                            : 'bg-[#0f172a] border-white/15 text-white'
                         }`}
                       >
                         <button
@@ -3116,24 +3181,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   </div>
                 )}
 
-                {!isSoundCloudTrack && (
-                  <button
-                    type="button"
-                    onClick={() => enterPureVideoFullscreen('nowPlaying')}
-                    aria-label="Xem Video YouTube toàn màn hình nguyên màn"
-                    title="Phóng to Video YouTube tràn kín 100% màn hình"
-                    className={`min-h-[2.65rem] short:min-h-[2.35rem] px-3.5 rounded-2xl border text-xs sm:text-sm font-black flex items-center gap-1.5 shrink-0 ios-spring-fast active:scale-95 ${
-                      effectiveVideoMode
-                        ? isLightTheme
-                          ? 'bg-blue-600 hover:bg-blue-700 border-blue-600 text-white shadow-md'
-                          : 'bg-sky-400 hover:bg-sky-300 border-sky-300 text-slate-950 shadow-md'
-                        : theme.iconBtn
-                    }`}
-                  >
-                    <Maximize2 className="w-4 h-4 shrink-0" />
-                    <span className="hidden xs:inline">Toàn màn</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => enterPureVideoFullscreen('nowPlaying')}
+                  aria-label="Xem Video YouTube toàn màn hình nguyên màn"
+                  title="Phóng to Video YouTube tràn kín 100% màn hình"
+                  className={`min-h-[2.65rem] short:min-h-[2.35rem] px-3.5 rounded-2xl border text-xs sm:text-sm font-black flex items-center gap-1.5 shrink-0 ios-spring-fast active:scale-95 ${
+                    effectiveVideoMode
+                      ? isLightTheme
+                        ? 'bg-blue-600 hover:bg-blue-700 border-blue-600 text-white shadow-md'
+                        : 'bg-sky-400 hover:bg-sky-300 border-sky-300 text-slate-950 shadow-md'
+                      : theme.iconBtn
+                  }`}
+                >
+                  <Maximize2 className="w-4 h-4 shrink-0" />
+                  <span className="hidden xs:inline">Toàn màn</span>
+                </button>
               </div>
             )}
 
@@ -3147,7 +3210,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   : 'w-0 h-0 overflow-visible'
               }
             >
-              {/* 1. ẢNH BÌA ALBUM VUÔNG + CỬ CHỈ VUỐT MÙ & CHẠM ĐÚP ❤️ (hiện cho Music & mọi bài SoundCloud) */}
+              {/* 1. ẢNH BÌA ALBUM VUÔNG + CỬ CHỈ VUỐT MÙ & CHẠM ĐÚP ❤️ (hiện cho chế độ Nghe nhạc YouTube) */}
               {isNowPlayingView && !effectiveVideoMode && (
                 <div
                   onTouchStart={handleArtOrCardTouchStart}
@@ -3206,20 +3269,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   )}
 
                   <div className="absolute bottom-2 inset-x-2 flex items-center justify-between gap-1 pointer-events-none">
-                    <span className="px-2 py-0.5 rounded-full bg-black/60 backdrop-blur-md border border-white/10 text-[9px] font-bold text-white/75 truncate">
+                    <span className="px-2 py-0.5 rounded-full bg-black/75 border border-white/10 text-[0.65rem] font-bold text-white/80 truncate">
                       Vuốt ⇄ • Đúp ❤️
                     </span>
-                    {isSoundCloudTrack ? (
-                      <span className="px-2 py-0.5 rounded-full bg-[#ff5500] text-white text-[9px] font-black shrink-0 shadow">
-                        ☁️ SoundCloud
+                    {sponsorSegments.length > 0 && autoSkipEnabled && (
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/90 text-black text-[0.65rem] font-extrabold shrink-0">
+                        Skip Intro ({sponsorSegments.length})
                       </span>
-                    ) : (
-                      sponsorSegments.length > 0 &&
-                      autoSkipEnabled && (
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-500/80 text-black text-[9px] font-extrabold shrink-0">
-                          Skip Intro ({sponsorSegments.length})
-                        </span>
-                      )
                     )}
                   </div>
                 </div>
@@ -3301,8 +3357,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   onTimeUpdate={() => {
                     if (!ytVideoActiveRef.current) return;
                     const v = ytVideoRef.current;
-                    if (v && Date.now() - lastManualSeekAtRef.current > 650) {
-                      setCurrentTime(v.currentTime || 0);
+                    if (v) {
+                      handleMediaTimeTick(v.currentTime || 0, v.duration);
                     }
                   }}
                   onLoadedMetadata={() => {
@@ -3324,6 +3380,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   }}
                   onEnded={() => {
                     if (!ytVideoActiveRef.current) return;
+                    clearMixResumePosition(streamData.id);
                     setIsPlaying(false);
                     setIsBuffering(false);
                     if (repeatModeRef.current === 'one' && ytVideoRef.current) {
@@ -3550,34 +3607,32 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       />
                     </button>
 
-                    {!isSoundCloudTrack && isFullscreen && (
+                    {isFullscreen && (
                       <button
                         type="button"
                         onClick={handleSwitchToMusicMode}
                         aria-label="Chuyển về chế độ nghe nhạc"
                         title="Về chế độ Nghe nhạc & Lời bài hát"
-                        className="h-9 short:h-8 px-2.5 rounded-full border border-white/20 bg-white/15 hover:bg-white/25 text-white text-[11px] font-extrabold flex items-center gap-1 ios-spring-fast active:scale-90"
+                        className="h-9 short:h-8 px-2.5 rounded-full border border-white/20 bg-white/15 hover:bg-white/25 text-white text-xs font-extrabold flex items-center gap-1 ios-spring-fast active:scale-90"
                       >
                         <Headphones className="w-3.5 h-3.5" />
                         <span className="hidden xs:inline">Nhạc</span>
                       </button>
                     )}
 
-                    {!isSoundCloudTrack && (
-                      <button
-                        type="button"
-                        onClick={toggleFullscreen}
-                        aria-label={isFullscreen ? 'Thu nhỏ khung hình' : 'Xem Video toàn màn hình nguyên màn'}
-                        title={isFullscreen ? 'Thoát toàn màn hình' : 'Xem Video tràn kín toàn màn hình'}
-                        className={`w-9 h-9 short:w-8 short:h-8 rounded-full flex items-center justify-center border ios-spring-fast active:scale-90 ${npTheme.iconBtn}`}
-                      >
-                        {isFullscreen ? (
-                          <Minimize2 className="w-4 h-4" />
-                        ) : (
-                          <Maximize2 className="w-4 h-4" />
-                        )}
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={toggleFullscreen}
+                      aria-label={isFullscreen ? 'Thu nhỏ khung hình' : 'Xem Video toàn màn hình nguyên màn'}
+                      title={isFullscreen ? 'Thoát toàn màn hình' : 'Xem Video tràn kín toàn màn hình'}
+                      className={`w-9 h-9 short:w-8 short:h-8 rounded-full flex items-center justify-center border ios-spring-fast active:scale-90 ${npTheme.iconBtn}`}
+                    >
+                      {isFullscreen ? (
+                        <Minimize2 className="w-4 h-4" />
+                      ) : (
+                        <Maximize2 className="w-4 h-4" />
+                      )}
+                    </button>
                   </div>
                 </div>
 
@@ -3852,25 +3907,25 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                             : 'Lời bài hát tiêu chuẩn'}
                         </span>
                         <div className="flex items-center gap-1.5 shrink-0">
-                          <span className="px-2 py-0.5 rounded-full bg-white/10 border border-white/10 text-[10px] font-extrabold">
+                          <span className="px-2 py-0.5 rounded-full bg-white/10 border border-white/10 text-[0.68rem] font-extrabold">
                             {lyricsData.source}
                           </span>
-                          {!isSoundCloudTrack && !lyricsData.source.startsWith('YouTube') && (
+                          {!lyricsData.source.startsWith('YouTube') && (
                             <button
                               type="button"
                               onClick={() => loadLyricsForCurrentTrack('youtube', true)}
-                              className={`px-2 py-0.5 rounded-full border text-[10px] font-extrabold active:scale-95 transition ${theme.iconBtn}`}
+                              className={`px-2 py-0.5 rounded-full border text-[0.68rem] font-extrabold active:scale-95 transition ${theme.iconBtn}`}
                             >
-                              📺 Dùng CC YouTube
+                              Dùng CC YouTube
                             </button>
                           )}
-                          {!isSoundCloudTrack && lyricsData.source.startsWith('YouTube') && (
+                          {lyricsData.source.startsWith('YouTube') && (
                             <button
                               type="button"
                               onClick={() => loadLyricsForCurrentTrack('lrclib', false)}
-                              className={`px-2 py-0.5 rounded-full border text-[10px] font-extrabold active:scale-95 transition ${theme.iconBtn}`}
+                              className={`px-2 py-0.5 rounded-full border text-[0.68rem] font-extrabold active:scale-95 transition ${theme.iconBtn}`}
                             >
-                              🎵 Thử LRCLIB
+                              Thử LRCLIB
                             </button>
                           )}
                         </div>
@@ -3932,28 +3987,24 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center justify-center gap-2">
-                        {!isSoundCloudTrack && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => loadLyricsForCurrentTrack('youtube', true)}
-                              className={`min-h-[40px] px-4 rounded-full border text-xs sm:text-sm font-extrabold transition active:scale-95 ${theme.iconBtn}`}
-                            >
-                              📺 Thử tách lại CC YouTube
-                            </button>
-                            <button
-                              type="button"
-                              onClick={handleSwitchToVideoMode}
-                              className={`min-h-[40px] px-4 rounded-full text-xs sm:text-sm font-extrabold transition active:scale-95 ${
-                                isLightTheme
-                                  ? 'bg-blue-600 text-white shadow'
-                                  : 'bg-sky-400 text-slate-950 shadow'
-                              }`}
-                            >
-                              🎬 Mở Video YT xem lời
-                            </button>
-                          </>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => loadLyricsForCurrentTrack('youtube', true)}
+                          className={`min-h-[40px] px-4 rounded-full border text-xs sm:text-sm font-extrabold transition active:scale-95 ${theme.iconBtn}`}
+                        >
+                          Thử tách lại CC YouTube
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleSwitchToVideoMode}
+                          className={`min-h-[40px] px-4 rounded-full text-xs sm:text-sm font-extrabold transition active:scale-95 ${
+                            isLightTheme
+                              ? 'bg-blue-600 text-white shadow'
+                              : 'bg-sky-400 text-slate-950 shadow'
+                          }`}
+                        >
+                          Mở Video YT xem lời
+                        </button>
                         <button
                           type="button"
                           onClick={() => setMusicRightTab('queue')}
@@ -3968,29 +4019,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               ) : (!effectiveVideoMode && musicRightTab === 'categories') ||
                 (effectiveVideoMode && videoRightTab === 'categories') ? (
                 <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2 no-scrollbar animate-ios-browse-in">
-                  {/* Bộ chọn nguồn nhạc YouTube <-> SoundCloud ngay đầu tab Chủ đề */}
-                  <div className={`grid grid-cols-2 gap-1.5 p-1 rounded-2xl border ${theme.segTrack}`}>
-                    <button
-                      type="button"
-                      onClick={() => onChangeMusicSource('youtube')}
-                      className={`min-h-[36px] rounded-xl text-xs font-extrabold transition ${
-                        musicSource === 'youtube' ? 'bg-rose-600 text-white shadow' : theme.segIdle
-                      }`}
-                    >
-                      ▶ YouTube
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onChangeMusicSource('soundcloud')}
-                      className={`min-h-[36px] rounded-xl text-xs font-extrabold transition ${
-                        musicSource === 'soundcloud'
-                          ? 'bg-[#ff5500] text-white shadow'
-                          : theme.segIdle
-                      }`}
-                    >
-                      ☁️ SoundCloud
-                    </button>
-                  </div>
                   {MEDIA_CATEGORIES.map((cat) => {
                     const isSelected = selectedCategory === cat.id && queueSource === 'explore';
                     return (
@@ -4135,9 +4163,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           <CockpitView
             isVisible={isCockpitView}
             isVideoMode={isVideoMode}
-            isSoundCloudTrack={isSoundCloudTrack}
-            musicSource={musicSource}
-            onChangeMusicSource={onChangeMusicSource}
             onToggleViewMode={handleToggleCockpitViewMode}
             onVideoSlotRectChange={handleCockpitVideoSlotRectChange}
             onDraggingSplitChange={setIsDraggingCockpitSplit}
@@ -4301,59 +4326,32 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
               <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
                 {railSection === 'browse' && (
-                  <>
-                    <div className={`inline-flex items-center p-0.5 rounded-full border ${theme.segTrack}`}>
-                      <button
-                        type="button"
-                        onClick={() => onChangeMusicSource('youtube')}
-                        className={`min-h-[2.35rem] px-3 rounded-full text-xs font-extrabold transition ${
-                          musicSource === 'youtube' ? 'bg-rose-600 text-white shadow' : theme.segIdle
-                        }`}
-                      >
-                        ▶ YouTube
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onChangeMusicSource('soundcloud')}
-                        className={`min-h-[2.35rem] px-3 rounded-full text-xs font-extrabold transition ${
-                          musicSource === 'soundcloud'
-                            ? 'bg-[#ff5500] text-white shadow'
-                            : theme.segIdle
-                        }`}
-                      >
-                        ☁️ SoundCloud
-                      </button>
-                    </div>
-
-                    {musicSource === 'youtube' && (
-                      <div className={`inline-flex items-center p-0.5 rounded-full border ${theme.segTrack}`}>
-                        <button
-                          type="button"
-                          onClick={handleSwitchToMusicMode}
-                          className={`min-h-[2.35rem] px-2.5 rounded-full text-xs font-extrabold flex items-center gap-1 transition ${
-                            !isVideoMode ? theme.segActive : theme.segIdle
-                          }`}
-                        >
-                          <Headphones className="w-3.5 h-3.5" />
-                          <span>Nhạc</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleSwitchToVideoMode}
-                          className={`min-h-[2.35rem] px-2.5 rounded-full text-xs font-extrabold flex items-center gap-1 transition ${
-                            isVideoMode
-                              ? isLightTheme
-                                ? 'bg-blue-600 text-white shadow'
-                                : 'bg-sky-400 text-slate-950 shadow'
-                              : theme.segIdle
-                          }`}
-                        >
-                          <Film className="w-3.5 h-3.5" />
-                          <span>Video</span>
-                        </button>
-                      </div>
-                    )}
-                  </>
+                  <div className={`inline-flex items-center p-0.5 rounded-full border ${theme.segTrack}`}>
+                    <button
+                      type="button"
+                      onClick={handleSwitchToMusicMode}
+                      className={`min-h-[2.35rem] px-3 rounded-full text-xs font-extrabold flex items-center gap-1 transition ${
+                        !isVideoMode ? theme.segActive : theme.segIdle
+                      }`}
+                    >
+                      <Headphones className="w-3.5 h-3.5" />
+                      <span>Nhạc</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSwitchToVideoMode}
+                      className={`min-h-[2.35rem] px-3 rounded-full text-xs font-extrabold flex items-center gap-1 transition ${
+                        isVideoMode
+                          ? isLightTheme
+                            ? 'bg-blue-600 text-white shadow'
+                            : 'bg-sky-400 text-slate-950 shadow'
+                          : theme.segIdle
+                      }`}
+                    >
+                      <Film className="w-3.5 h-3.5" />
+                      <span>Video YT</span>
+                    </button>
+                  </div>
                 )}
 
                 {railSection === 'favorites' && (
@@ -4402,13 +4400,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     type="button"
                     onClick={onLoadMoreExplore}
                     disabled={isLoadingMoreExplore}
-                    className={`min-h-[2.35rem] px-3 rounded-full text-xs font-extrabold border flex items-center gap-1 active:scale-95 transition disabled:opacity-50 ${
-                      musicSource === 'soundcloud'
-                        ? isLightTheme
-                          ? 'bg-[#ff5500] border-orange-500 text-white shadow-sm'
-                          : 'bg-[#ff5500]/25 hover:bg-[#ff5500]/40 border-orange-400/50 text-orange-200'
-                        : theme.iconBtn
-                    }`}
+                    className={`min-h-[2.35rem] px-3 rounded-full text-xs font-extrabold border flex items-center gap-1 active:scale-95 transition disabled:opacity-50 ${theme.iconBtn}`}
                   >
                     {isLoadingMoreExplore ? (
                       <Loader2 className="w-4 h-4 animate-spin" />
@@ -4561,7 +4553,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                           targetSource === 'playlist' ? selectedPlaylistId : undefined
                         )
                       }
-                      className={`w-full text-left flex items-center gap-3 p-2.5 short:p-2 rounded-2xl border backdrop-blur-md ios-spring-fast active:scale-98 ${
+                      className={`w-full text-left flex items-center gap-3 p-2.5 short:p-2 rounded-2xl border ios-spring-fast active:scale-98 ${
                         isCurrent ? theme.itemActive : theme.itemIdle
                       }`}
                     >
@@ -4571,18 +4563,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                           alt={item.title}
                           loading="lazy"
                           className={`${
-                            isVideoMode && !item.id.startsWith('sc_')
+                            isVideoMode
                               ? 'w-28 short:w-24 aspect-video'
                               : 'w-14 h-14 short:w-12 short:h-12'
                           } rounded-xl object-cover shadow bg-black`}
                         />
-                        {(item.source === 'soundcloud' || item.id.startsWith('sc_')) && (
-                          <span className="absolute top-1 left-1 bg-[#ff5500] text-white text-[9px] font-black px-1.5 py-0.5 rounded shadow">
-                            ☁️ SC
-                          </span>
-                        )}
                         {item.durationText && (
-                          <span className="absolute bottom-1 right-1 bg-black/80 text-white text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border border-white/10">
+                          <span className="absolute bottom-1 right-1 bg-black/80 text-white text-[0.68rem] font-mono font-bold px-1.5 py-0.5 rounded border border-white/10">
                             {item.durationText}
                           </span>
                         )}
@@ -4591,7 +4578,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                         <h4 className={`text-xs sm:text-sm font-bold line-clamp-2 leading-snug ${theme.text}`}>
                           {item.title}
                         </h4>
-                        <p className={`text-[11px] truncate mt-1 ${theme.textSub}`}>
+                        <p className={`text-[0.74rem] truncate mt-1 ${theme.textSub}`}>
                           {item.uploaderName}
                         </p>
                       </div>
@@ -4606,13 +4593,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     type="button"
                     onClick={onLoadMoreExplore}
                     disabled={isLoadingMoreExplore}
-                    className={`w-full sm:max-w-md min-h-[46px] rounded-2xl border font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg ios-spring-fast active:scale-95 disabled:opacity-50 ${
-                      musicSource === 'soundcloud'
-                        ? isLightTheme
-                          ? 'bg-[#ff5500] hover:bg-[#e64d00] border-orange-500 text-white'
-                          : 'bg-[#ff5500]/25 hover:bg-[#ff5500]/40 border-orange-400/55 text-white'
-                        : theme.iconBtn
-                    }`}
+                    className={`w-full sm:max-w-md min-h-[46px] rounded-2xl border font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg ios-spring-fast active:scale-95 disabled:opacity-50 ${theme.iconBtn}`}
                   >
                     {isLoadingMoreExplore ? (
                       <>
@@ -4622,11 +4603,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     ) : (
                       <>
                         <ChevronDown className="w-4 h-4" />
-                        <span>
-                          {musicSource === 'soundcloud'
-                            ? '☁️ Xem thêm bài hát SoundCloud'
-                            : `Xem thêm ${isVideoMode ? 'video' : 'bài hát'}`}
-                        </span>
+                        <span>{`Xem thêm ${isVideoMode ? 'video' : 'bài hát'}`}</span>
                       </>
                     )}
                   </button>
@@ -4661,7 +4638,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                         {newsController.activeItem.title}
                       </h4>
                     </div>
-                    <p className={`text-[11px] truncate ${theme.textSub}`}>
+                    <p className={`text-[0.74rem] truncate ${theme.textSub}`}>
                       {newsController.activeItem.publisherName} • {newsController.playbackRate}x
                     </p>
                   </div>
@@ -4716,7 +4693,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     <h4 className={`text-xs sm:text-sm font-extrabold truncate ${theme.text}`}>
                       {streamData.title}
                     </h4>
-                    <p className={`text-[11px] truncate ${theme.textSub}`}>{streamData.uploader}</p>
+                    <p className={`text-[0.74rem] truncate ${theme.textSub}`}>{streamData.uploader}</p>
                   </div>
                 </div>
 
@@ -4761,67 +4738,75 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         )}
       </div>
 
-      {/* MODAL TIỆN ÍCH VF5 (QR Điều khiển • Pin EV • Hành trình • DSP Loa 5 băng tần • Camera cá nhân • An toàn) */}
-      <Vf5ToolsModal
-        isOpen={showVf5Tools}
-        initialTab={vf5ToolsTab}
-        onClose={() => setShowVf5Tools(false)}
-        isLightTheme={isLightTheme}
-        syncCode={syncCode}
-        onSaveSyncCode={onSaveSyncCode}
-        onOpenSyncSettings={() => onOpenSyncModal('sync')}
-        remoteHost={remoteHost}
-        telemetry={telemetry}
-        activeNavSummary={activeNavSummary}
-        batterySoc={batterySoc}
-        kmPerPct={kmPerPct}
-        onChangeBatterySoc={handleChangeBatterySoc}
-        onChangeKmPerPct={handleChangeKmPerPct}
-        onFindEvChargers={handleFindEvChargersQuick}
-        onOpenHud={() => setShowHud(true)}
-        eqSettings={eqSettings}
-        onChangeEqSettings={handleChangeEqSettings}
-        customHazards={customHazards}
-        onAddCustomHazard={handleAddCustomHazard}
-        onRemoveCustomHazard={handleRemoveCustomHazard}
-        drivingVideoLock={drivingVideoLock}
-        onToggleDrivingVideoLock={() => {
-          setDrivingVideoLock((v) => {
-            const next = !v;
-            saveDrivingVideoLock(next);
-            showToast(
-              next
-                ? '🛡️ Đã bật khóa hình Phim khi xe chạy > 15 km/h'
-                : '🔓 Đã tắt khóa hình Phim theo tốc độ'
-            );
-            return next;
-          });
-        }}
-        moviePreferDub={moviePreferDub}
-        onToggleMoviePreferDub={() => {
-          setMoviePreferDub((v) => {
-            const next = !v;
-            saveMoviePreferDub(next);
-            showToast(
-              next
-                ? '🎙️ Luôn ưu tiên bản Phim Thuyết Minh / Lồng Tiếng'
-                : '🎬 Chọn server mặc định khi mở phim'
-            );
-            return next;
-          });
-        }}
-      />
+      {/* MODAL TIỆN ÍCH VF5 (Lazy-loaded: chỉ tải JS + QRCode khi bấm nút QR hoặc Tiện ích VF5!) */}
+      {showVf5Tools && (
+        <Suspense fallback={null}>
+          <LazyVf5ToolsModal
+            isOpen={showVf5Tools}
+            initialTab={vf5ToolsTab}
+            onClose={() => setShowVf5Tools(false)}
+            isLightTheme={isLightTheme}
+            syncCode={syncCode}
+            onSaveSyncCode={onSaveSyncCode}
+            onOpenSyncSettings={() => onOpenSyncModal('sync')}
+            remoteHost={remoteHost}
+            telemetry={telemetry}
+            activeNavSummary={activeNavSummary}
+            batterySoc={batterySoc}
+            kmPerPct={kmPerPct}
+            onChangeBatterySoc={handleChangeBatterySoc}
+            onChangeKmPerPct={handleChangeKmPerPct}
+            onFindEvChargers={handleFindEvChargersQuick}
+            onOpenHud={() => setShowHud(true)}
+            eqSettings={eqSettings}
+            onChangeEqSettings={handleChangeEqSettings}
+            customHazards={customHazards}
+            onAddCustomHazard={handleAddCustomHazard}
+            onRemoveCustomHazard={handleRemoveCustomHazard}
+            drivingVideoLock={drivingVideoLock}
+            onToggleDrivingVideoLock={() => {
+              setDrivingVideoLock((v) => {
+                const next = !v;
+                saveDrivingVideoLock(next);
+                showToast(
+                  next
+                    ? '🛡️ Đã bật khóa hình Phim khi xe chạy > 15 km/h'
+                    : '🔓 Đã tắt khóa hình Phim theo tốc độ'
+                );
+                return next;
+              });
+            }}
+            moviePreferDub={moviePreferDub}
+            onToggleMoviePreferDub={() => {
+              setMoviePreferDub((v) => {
+                const next = !v;
+                saveMoviePreferDub(next);
+                showToast(
+                  next
+                    ? '🎙️ Luôn ưu tiên bản Phim Thuyết Minh / Lồng Tiếng'
+                    : '🎬 Chọn server mặc định khi mở phim'
+                );
+                return next;
+              });
+            }}
+          />
+        </Suspense>
+      )}
 
-      {/* CHẾ ĐỘ HUD CHIẾU KÍNH LÁI BAN ĐÊM */}
-      <HudOverlay
-        isOpen={showHud}
-        onClose={() => setShowHud(false)}
-        telemetry={telemetry}
-        activeNavSummary={activeNavSummary}
-        batterySoc={batterySoc}
-        rangeKm={Math.round(batterySoc * kmPerPct)}
-        clockTime={clockTime}
-      />
+      {/* CHẾ ĐỘ HUD CHIẾU KÍNH LÁI BAN ĐÊM (Lazy-loaded) */}
+      {showHud && (
+        <Suspense fallback={null}>
+          <LazyHudOverlay
+            isOpen={showHud}
+            onClose={() => setShowHud(false)}
+            telemetry={telemetry}
+            activeNavSummary={activeNavSummary}
+            batterySoc={batterySoc}
+            rangeKm={Math.round(batterySoc * kmPerPct)}
+            clockTime={clockTime}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

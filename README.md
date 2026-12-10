@@ -1,6 +1,6 @@
 # 🚗 CarHub VF5 — Trung Tâm Giải Trí, Bản Đồ 3D Cockpit & Điều Khiển Từ Xa Cho Màn Hình Ô Tô
 
-**CarHub VF5** là ứng dụng web chuẩn màn hình ô tô (CarPlay qua **APTV / asCar**, màn hình Android Box, hoặc **màn hình zin không cảm ứng**) tích hợp **Bản đồ 3D dẫn đường & cảnh báo giao thông Việt Nam**, **Nhạc YouTube & SoundCloud**, **Truyền hình trực tiếp**, **Kho Phim**, **Báo Nói**, **Tiện ích xe điện (EV)** và **Điều khiển từ xa qua điện thoại chuẩn WebRTC P2P (`0ms`)**.
+**CarHub VF5** là ứng dụng web chuẩn màn hình ô tô (CarPlay qua **APTV / asCar**, màn hình Android Box, hoặc **màn hình zin không cảm ứng**) tích hợp **Bản đồ 3D dẫn đường & cảnh báo giao thông Việt Nam**, **Nhạc & Video YouTube 4K qua HomeServer**, **Truyền hình trực tiếp**, **Kho Phim**, **Báo Nói**, **Tiện ích xe điện (EV)** và **Điều khiển từ xa qua điện thoại chuẩn WebRTC P2P (`0ms`)**.
 
 🌐 **Bản chạy trực tiếp (Production)**: **[https://carhub-vf5.pages.dev](https://carhub-vf5.pages.dev)**  
 📱 **Bản cho màn hình KHÔNG cảm ứng**: **[https://carhub-vf5.pages.dev/?notouch=1](https://carhub-vf5.pages.dev/?notouch=1)**
@@ -34,9 +34,8 @@
   - **Mini Speed & Turn Pill**: Khi chuyển sang nghe nhạc, xem TV hay đọc báo, bản đồ vẫn duy trì lộ trình ngầm và hiện thanh nhỏ báo tốc độ + ngã rẽ kế tiếp.
 - **Chế độ HUD hắt kính lái**: Phóng to tốc độ GPS, biển giới hạn, ngã rẽ tiếp theo và hỗ trợ lật gương ngang để đặt lên taplo chiếu lên kính lái ban đêm.
 
-### 🎵 1.2. Trình nghe nhạc YouTube & SoundCloud chuẩn ô tô
-- **Chuyển bài `0ms` mượt mà**: Giữ duy nhất 1 phiên phát YouTube IFrame và chuyển bài qua `loadVideoById`, tự bỏ qua video bị khóa nhúng, hỗ trợ phím cứng **vô lăng** (`Next`, `Prev`, `Play/Pause`).
-- **Tích hợp song song SoundCloud**: Hỗ trợ tìm kiếm & phát nhạc SoundCloud chất lượng cao trực tiếp không cần cài app ngoài.
+### 🎵 1.2. Trình nghe nhạc & Video YouTube 4K qua Note 8 HomeServer (0% iframe)
+- **Phát thuần HTML5 `<audio>` / `<video>` qua Note 8 HomeServer**: 0% quảng cáo, 0% khóa nhúng `150/101`, tự thích ứng ABR tới **1080p / 2K / 4K**, tự nhớ vị trí nghe dở cho mix dài, hỗ trợ phím cứng **vô lăng** (`Next`, `Prev`, `Play/Pause`).
 - **SponsorBlock Auto-Skip**: Tự động bỏ qua đoạn thoại kịch đầu MV (`music_offtopic`), `intro`, `outro` và quảng cáo tài trợ.
 - **Karaoke & Đài phát vô tận (`⚡ Mix`)**: Tự tải lời bài hát đồng bộ (LRCLIB + YouTube TimedText), tạo đài phát liên tục theo gu nhạc, hỗ trợ **Cử chỉ vuốt mù** (vuốt ngang đổi bài, chạm đúp thả tim).
 - **Bộ cân bằng âm thanh 5 băng tần (EQ)** & Quản lý nhiều **Playlist cá nhân** (*Đi Cao Tốc*, *Bolero Chọn Lọc*, *Nhạc Cho Bé*...).
@@ -68,7 +67,7 @@
    - Nếu muốn tải sẵn Playlist & địa chỉ Nhà/Cơ quan của bạn, thêm mã đồng bộ vào link (ví dụ: `https://carhub-vf5.pages.dev/?sync=6868`).
 2. **Thao tác bằng thanh nổi 4 nút (mặc định bên phải màn hình)**:
    - **`Cockpit`**: Quay nhanh về màn hình Bản đồ 3D + Đồng hồ tốc độ + Điều khiển nhạc mini.
-   - **`Tìm`**: Mở ngay hộp Tìm kiếm nhạc/video (YouTube, SoundCloud) & Trợ lý giọng nói chỉ với 1 chạm.
+   - **`Tìm`**: Mở ngay hộp Tìm kiếm nhạc/video YouTube & Trợ lý giọng nói chỉ với 1 chạm.
    - **`Menu`**: Mở bảng chọn nhanh tất cả tính năng (*Nghe nhạc*, *Video YT*, *TV Live*, *Phim*, *Báo Nói*, *Khám phá*, *Playlist*, *Lịch sử*, *Công cụ VF5/EV/EQ*, *HUD*, *Sáng/Tối*, *Cỡ chữ*, *Vị trí thanh nổi*, *Chế độ Không cảm ứng*).
    - **`QR`**: Hiện mã QR + mã PIN 4 số phiên tạm thời để người ngồi ghế phụ hoặc hàng ghế sau quét chọn nhạc/gửi điểm đến.
 3. **Bật/tắt âm thanh cảnh báo giao thông**:
@@ -170,7 +169,6 @@ carhub-vf5/
 │       ├── mix.ts          # Đài phát vô tận (Radio Mix)
 │       ├── lyrics.ts       # Lời bài hát đồng bộ (LRCLIB / YouTube TimedText)
 │       ├── suggest.ts      # Gợi ý từ khóa tìm kiếm
-│       ├── soundcloud.ts   # Tìm kiếm & phát luồng SoundCloud
 │       ├── tv.ts           # Danh sách kênh TV & fallback proxy an toàn
 │       ├── movie.ts        # Tổng hợp nguồn phim + Edge Cache
 │       ├── news.ts         # Tin tức Báo Mới + Audio/TTS đọc báo + Edge Cache

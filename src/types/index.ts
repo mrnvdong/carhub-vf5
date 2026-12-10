@@ -1,4 +1,4 @@
-export type MusicSource = 'youtube' | 'soundcloud';
+export type MusicSource = 'youtube';
 
 export interface VideoItem {
   id: string;
@@ -86,7 +86,7 @@ export interface CockpitNavControls {
   toggleTraffic?: () => void;
 }
 
-export type UiScale = 'compact' | 'normal' | 'large' | 'xlarge';
+export type UiScale = 'compact' | 'normal' | 'large' | 'xlarge' | 'carplay';
 export type ViewMode = 'classic' | 'ytmusic';
 export type RepeatMode = 'off' | 'all' | 'one';
 export type NightMode = 'auto' | 'on' | 'off';

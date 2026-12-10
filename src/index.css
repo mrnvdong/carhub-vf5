@@ -41,9 +41,10 @@
   container-type: size;
 }
 
-/* Container queries cho các cột tùy biến bề ngang trong Cockpit HUD (dùng đơn vị rem để tự thích ứng khi đổi Cỡ chữ!) */
+/* Container queries cho các cột tùy biến bề ngang trong Cockpit HUD (dùng đơn vị rem + cô lập layout/paint chống giật reflow!) */
 .cockpit-pane-cq {
   container-type: inline-size;
+  contain: layout style;
 }
 
 @container (max-width: 25rem) {
@@ -103,6 +104,7 @@
 .cockpit-media-cq {
   container-type: inline-size;
   container-name: media-card;
+  contain: layout style;
 }
 
 .mc-show-xs {
@@ -223,22 +225,23 @@
   }
 }
 
-@media (max-height: 500px) {
+/* Trên màn hình thấp <= 500px (VF5 800x480 / 720x432): giữ nút Play/Next to dễ bấm nhờ đã có Thanh HUD 1 dòng gọn! */
+@media (max-height: 440px) {
   .mc-play-btn {
-    width: 2.85rem;
-    height: 2.85rem;
+    width: 3rem;
+    height: 3rem;
   }
   .mc-step-btn {
-    width: 2.4rem;
-    height: 2.4rem;
+    width: 2.55rem;
+    height: 2.55rem;
   }
   .mc-tv-play-btn {
-    width: 2.75rem;
-    height: 2.75rem;
+    width: 2.9rem;
+    height: 2.9rem;
   }
   .mc-tv-step-btn {
-    width: 2.3rem;
-    height: 2.3rem;
+    width: 2.45rem;
+    height: 2.45rem;
   }
 }
 
@@ -388,6 +391,20 @@
   .animate-ios-mini-up {
     animation: none !important;
   }
+}
+
+/* Chế độ Siêu Mượt CarPlay (Turbo Mode): Tắt 100% backdrop-filter & animation trang trí để dồn toàn bộ GPU iPhone cho Bản đồ 3D + Video CarPlay! */
+html[data-turbo='1'] *,
+html[data-turbo='1'] *::before,
+html[data-turbo='1'] *::after {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+html[data-turbo='1'] .animate-ambient-drift,
+html[data-turbo='1'] .animate-ios-browse-in,
+html[data-turbo='1'] .animate-artwork-enter {
+  animation: none !important;
 }
 
 body {

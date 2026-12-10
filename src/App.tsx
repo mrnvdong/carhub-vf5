@@ -1,10 +1,17 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, Suspense } from 'react';
 import { RefreshCw, Search, Mic, WifiOff } from 'lucide-react';
 import { VideoPlayer } from './components/VideoPlayer';
-import { CarSearchModal } from './components/CarSearchModal';
-import { PlaylistSyncModal } from './components/PlaylistSyncModal';
-import { CoPilotRemoteView } from './components/CoPilotRemoteView';
 import type { MovieExternalCommand } from './components/MoviesView';
+
+const LazyCarSearchModal = React.lazy(() =>
+  import('./components/CarSearchModal').then((m) => ({ default: m.CarSearchModal }))
+);
+const LazyPlaylistSyncModal = React.lazy(() =>
+  import('./components/PlaylistSyncModal').then((m) => ({ default: m.PlaylistSyncModal }))
+);
+const LazyCoPilotRemoteView = React.lazy(() =>
+  import('./components/CoPilotRemoteView').then((m) => ({ default: m.CoPilotRemoteView }))
+);
 import {
   VideoItem,
   StreamData,
@@ -18,7 +25,6 @@ import {
   MapTheme,
   SavedPlace,
   PendingNavTarget,
-  MusicSource,
   MovieItem,
   MovieWatchHistoryItem,
   CustomHazardPin,
@@ -50,20 +56,44 @@ const DEFAULT_PLAYLISTS: UserPlaylist[] = [
   { id: 'pl-kids', name: 'Nhạc Cho Bé', icon: '👶', items: [] },
 ];
 
+function isValidYoutubeTrack(v: any): v is VideoItem {
+  return Boolean(
+    v &&
+      typeof v.id === 'string' &&
+      !v.id.startsWith('sc_') &&
+      (v as any).source !== 'soundcloud'
+  );
+}
+
+function filterYoutubeTracks(list: unknown): VideoItem[] {
+  if (!Array.isArray(list)) return [];
+  return list.filter(isValidYoutubeTrack).map((v) => ({ ...v, source: 'youtube' }));
+}
+
+function detectCarPlayOrCompactCarEnv(): boolean {
+  if (typeof window === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const isIOS =
+    /iPhone|iPad|iPod/i.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const w = window.innerWidth || 800;
+  const h = window.innerHeight || 480;
+  const aspect = w / Math.max(h, 1);
+  // Màn hình ngang trên iOS CarPlay (APTV / asCar / CarBridge) hoặc màn hình xe thấp <= 580px
+  if (h <= 580 && aspect >= 1.3) return true;
+  if (isIOS && aspect >= 1.35) return true;
+  return false;
+}
+
 function buildEmbedStreamData(video: VideoItem): StreamData {
-  const isSc = video.source === 'soundcloud' || video.id.startsWith('sc_');
   return {
     id: video.id,
     title: video.title,
     uploader: video.uploaderName,
-    thumbnailUrl:
-      video.thumbnail ||
-      (isSc
-        ? 'https://a-v2.sndcdn.com/assets/images/sc-icons/ios-a62dfc8fe7.png'
-        : `https://i.ytimg.com/vi/${video.id}/hqdefault.jpg`),
+    thumbnailUrl: video.thumbnail || `https://i.ytimg.com/vi/${video.id}/hqdefault.jpg`,
     duration: video.duration || 0,
-    playbackType: isSc ? 'hls' : 'direct',
-    source: isSc ? 'soundcloud' : 'youtube-homeserver',
+    playbackType: 'direct',
+    source: 'youtube-homeserver',
   };
 }
 
@@ -71,29 +101,37 @@ function mergeUniqueTracks(incoming: VideoItem[], existing: VideoItem[]): VideoI
   const seen = new Set<string>();
   const out: VideoItem[] = [];
   for (const v of [...incoming, ...existing]) {
-    if (!v?.id || seen.has(v.id)) continue;
+    if (!isValidYoutubeTrack(v) || seen.has(v.id)) continue;
     seen.add(v.id);
-    out.push(v);
+    out.push({ ...v, source: 'youtube' });
   }
   return out;
 }
+
+const VALID_UI_SCALES = new Set<UiScale>(['compact', 'normal', 'large', 'xlarge', 'carplay']);
 
 export const App: React.FC = () => {
   // Mặc định mở thẳng màn hình Cockpit 3D + Nhạc khi lên xe VF5!
   const [railSection, setRailSection] = useState<RailSection>('cockpit');
   const [queueSource, setQueueSource] = useState<QueueSource>('explore');
 
-  // Nguồn phát nhạc: YouTube hoặc SoundCloud (lưu vào localStorage)
-  const [musicSource, setMusicSource] = useState<MusicSource>(() => {
+  // Chế độ Siêu Mượt CarPlay (Turbo): mặc định BẬT trên iOS CarPlay & màn xe nhỏ để tắt 100% blur/hiệu ứng nặng GPU!
+  const [turboMode, setTurboMode] = useState<boolean>(() => {
     try {
-      const saved = localStorage.getItem('carhub_music_source');
-      return saved === 'soundcloud' ? 'soundcloud' : 'youtube';
-    } catch {
-      return 'youtube';
-    }
+      const saved = localStorage.getItem('carhub_turbo_mode_v1');
+      if (saved === 'true' || saved === 'false') return saved === 'true';
+    } catch {}
+    return detectCarPlayOrCompactCarEnv();
   });
-  const musicSourceRef = useRef<MusicSource>(musicSource);
-  musicSourceRef.current = musicSource;
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('carhub_turbo_mode_v1', String(turboMode));
+    } catch {}
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.turbo = turboMode ? '1' : '0';
+    }
+  }, [turboMode]);
 
   const [selectedCategory, setSelectedCategory] = useState<string>(() => {
     try {
@@ -145,16 +183,18 @@ export const App: React.FC = () => {
     setSyncModalOpen(true);
   }, []);
 
-  // UI Scale (4 mức: compact 92% | normal 106% | large 122% VF5 | xlarge 138% Siêu to)
+  // UI Scale (5 mức tối ưu màn VF5 8" & CarPlay iOS: compact 92% | normal 108% | large 124% | xlarge 140% CarPlay | carplay 158% Siêu Đại 8")
   const [uiScale, setUiScale] = useState<UiScale>(() => {
     try {
-      const saved = localStorage.getItem('carhub_ui_scale');
-      if (saved === 'compact' || saved === 'normal' || saved === 'large' || saved === 'xlarge') {
-        return saved;
-      }
+      const savedV2 = localStorage.getItem('carhub_ui_scale_v2') as UiScale | null;
+      if (savedV2 && VALID_UI_SCALES.has(savedV2)) return savedV2;
+      const legacy = localStorage.getItem('carhub_ui_scale') as UiScale | null;
+      if (legacy === 'compact' || legacy === 'normal' || legacy === 'xlarge') return legacy;
+      // Nếu chưa từng chỉnh tay trên bản v2 và đang mở trên iOS CarPlay / màn xe nhỏ -> mặc định 'xlarge' (140% To rõ ngay!)
+      if (detectCarPlayOrCompactCarEnv()) return 'xlarge';
       return 'large';
     } catch {
-      return 'large';
+      return 'xlarge';
     }
   });
 
@@ -249,12 +289,11 @@ export const App: React.FC = () => {
     }
   });
 
-  // Local storage: history, favorites, custom playlists & sync code
+  // Local storage: history, favorites, custom playlists & sync code (tự lọc bỏ các bài SoundCloud sc_* cũ nếu có)
   const [history, setHistory] = useState<VideoItem[]>(() => {
     try {
       const saved = localStorage.getItem('carhub_history');
-      const parsed = saved ? JSON.parse(saved) : [];
-      return Array.isArray(parsed) ? parsed : [];
+      return saved ? filterYoutubeTracks(JSON.parse(saved)) : [];
     } catch {
       return [];
     }
@@ -263,8 +302,7 @@ export const App: React.FC = () => {
   const [favorites, setFavorites] = useState<VideoItem[]>(() => {
     try {
       const saved = localStorage.getItem('carhub_favorites');
-      const parsed = saved ? JSON.parse(saved) : [];
-      return Array.isArray(parsed) ? parsed : [];
+      return saved ? filterYoutubeTracks(JSON.parse(saved)) : [];
     } catch {
       return [];
     }
@@ -275,7 +313,12 @@ export const App: React.FC = () => {
       const saved = localStorage.getItem('carhub_playlists');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed.map((pl: UserPlaylist) => ({
+            ...pl,
+            items: filterYoutubeTracks(pl?.items),
+          }));
+        }
       }
       return DEFAULT_PLAYLISTS;
     } catch {
@@ -313,8 +356,7 @@ export const App: React.FC = () => {
   const [videos, setVideos] = useState<VideoItem[]>(() => {
     try {
       const cached = localStorage.getItem('carhub_cached_videos');
-      const parsed = cached ? JSON.parse(cached) : [];
-      return Array.isArray(parsed) ? parsed : [];
+      return cached ? filterYoutubeTracks(JSON.parse(cached)) : [];
     } catch {
       return [];
     }
@@ -379,12 +421,21 @@ export const App: React.FC = () => {
     }
   }, [noTouchMode]);
 
+  // Nạp ngầm hộp Tìm kiếm (12KB) sau 1.2s khi rảnh để lần bấm "Tìm / Giọng nói" đầu tiên trên xe mở tức thì 0ms!
+  useEffect(() => {
+    if (copilotCode) return;
+    const t = window.setTimeout(() => {
+      import('./components/CarSearchModal').catch(() => {});
+    }, 1200);
+    return () => window.clearTimeout(t);
+  }, [copilotCode]);
+
   const [currentVideo, setCurrentVideo] = useState<VideoItem | null>(() => {
     try {
       const savedLast = localStorage.getItem('carhub_last_video');
       if (savedLast) {
         const parsed = JSON.parse(savedLast);
-        if (parsed && parsed.id) return parsed;
+        if (isValidYoutubeTrack(parsed)) return { ...parsed, source: 'youtube' };
       }
     } catch {}
     return null;
@@ -414,37 +465,42 @@ export const App: React.FC = () => {
     currentVideoRef.current = currentVideo;
   }, [currentVideo]);
 
-  // Adaptive root font-size scaling cho MỌI màn hình: VF5 8" bé (640x360 / 800x480 / 1280x720), màn TO (10–15"), màn DÀI (Ultrawide 21:9) & điện thoại dọc!
+  // Adaptive root font-size scaling cho MỌI màn hình: VF5 8" bé (640x360 / 800x480 / 980x552 / 1280x720 CarPlay), màn TO (10–15"), Ultrawide & điện thoại!
   useEffect(() => {
     const applyResponsiveRootScale = () => {
       const h = window.innerHeight || 480;
       const w = window.innerWidth || 800;
       const aspect = w / Math.max(h, 1);
+      const ua = navigator.userAgent || '';
+      const isIOS =
+        /iPhone|iPad|iPod/i.test(ua) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
-      // Phân loại hình dáng màn hình
       const screenClass =
         w < 560
           ? 'portrait'
           : w >= 980 && aspect >= 2.05
           ? 'ultrawide'
-          : h <= 520
+          : h <= 540
           ? 'compact-car'
           : 'standard';
       document.documentElement.dataset.screen = screenClass;
 
-      // Nền root thích ứng theo chiều cao/rộng thực (KHÔNG bóp nhỏ dưới 14.5px trên VF5!)
+      // Bù tỉ lệ thông minh cho WKWebView trên iOS CarPlay (APTV / asCar thường giả lập khung 980–1280px ép vào màn 8" vật lý!)
       let basePx = 16.5;
       if (h <= 390) {
-        // CarPlay @2x siêu thấp (VD: 640x360)
+        // CarPlay @2x siêu thấp (640x360)
         basePx = 14.5;
       } else if (h <= 520) {
-        // CarPlay 800x480 hoặc màn dài 1280x480
-        basePx = 15.6;
+        // CarPlay 800x480 / 720x432
+        basePx = 15.5;
+      } else if (isIOS && aspect >= 1.35 && w >= 880) {
+        // iOS CarPlay WKWebView giả lập desktop (980x552 / 1280x720) chiếu lên màn VF5 8 inch -> bù chữ lớn hơn hẳn!
+        basePx = w >= 1150 ? 19.0 : 17.8;
       } else if (w >= 1180 && h >= 660) {
-        // VF5 8" 1280x720 @1x, Android Box 1280x720/1920x720, Tablet/Desktop lớn
-        basePx = 17.5;
+        // VF5 8" 1280x720 @1x, Android Box 1280x720, Tablet/Desktop lớn
+        basePx = 18.0;
       } else if (w < 560) {
-        // Điện thoại cầm tay màn dọc
         basePx = 15.5;
       }
 
@@ -452,19 +508,20 @@ export const App: React.FC = () => {
         uiScale === 'compact'
           ? 0.92
           : uiScale === 'normal'
-          ? 1.06
+          ? 1.08
           : uiScale === 'large'
-          ? 1.22
-          : 1.38;
+          ? 1.24
+          : uiScale === 'xlarge'
+          ? 1.38
+          : 1.56;
 
-      // Trần an toàn theo chiều cao thực tế để nút to rõ nhưng không tràn khung
-      const maxSafe = h <= 390 ? 17.5 : h <= 500 ? 19.6 : h <= 640 ? 21.5 : 24.5;
-      const finalPx = Math.min(maxSafe, Math.max(13.5, Math.round(basePx * multiplier * 10) / 10));
+      // Trần an toàn rộng rãi theo chiều cao thực để chế độ To VF5 (140%) & Siêu Đại 8" (158%) chênh lệch rõ rệt và không tràn khung!
+      const maxSafe = h <= 390 ? 19.8 : h <= 500 ? 24.4 : h <= 640 ? 26.8 : 29.8;
+      const finalPx = Math.min(maxSafe, Math.max(14.0, Math.round(basePx * multiplier * 10) / 10));
       document.documentElement.style.fontSize = `${finalPx}px`;
     };
 
     applyResponsiveRootScale();
-    // Thông báo bản đồ 3D & khung Video/TV căn lại tọa độ tức thì sau khi đổi cỡ chữ
     const rafSync = window.requestAnimationFrame(() => {
       window.dispatchEvent(new Event('resize'));
     });
@@ -504,6 +561,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     try {
       localStorage.setItem('carhub_ui_scale', uiScale);
+      localStorage.setItem('carhub_ui_scale_v2', uiScale);
     } catch {}
   }, [uiScale]);
 
@@ -569,12 +627,6 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     try {
-      localStorage.setItem('carhub_music_source', musicSource);
-    } catch {}
-  }, [musicSource]);
-
-  useEffect(() => {
-    try {
       localStorage.setItem('carhub_recent_searches', JSON.stringify(recentSearches));
     } catch {}
   }, [recentSearches]);
@@ -602,9 +654,14 @@ export const App: React.FC = () => {
     ) => {
       suppressNextAutoPushRef.current = true;
       setSyncCode(code);
-      setFavorites(Array.isArray(pulledFavs) ? pulledFavs : []);
+      setFavorites(filterYoutubeTracks(pulledFavs));
       if (Array.isArray(pulledPlaylists) && pulledPlaylists.length > 0) {
-        setPlaylists(pulledPlaylists);
+        setPlaylists(
+          pulledPlaylists.map((pl) => ({
+            ...pl,
+            items: filterYoutubeTracks(pl?.items),
+          }))
+        );
       }
       if (Array.isArray(pulledPlaces)) {
         setSavedPlaces(pulledPlaces);
@@ -744,7 +801,15 @@ export const App: React.FC = () => {
         handleToggleRepeatRef.current?.();
       } else if (remoteCmd.action === 'cycleUiScale') {
         setUiScale((prev) =>
-          prev === 'compact' ? 'normal' : prev === 'normal' ? 'large' : prev === 'large' ? 'xlarge' : 'compact'
+          prev === 'compact'
+            ? 'normal'
+            : prev === 'normal'
+            ? 'large'
+            : prev === 'large'
+            ? 'xlarge'
+            : prev === 'xlarge'
+            ? 'carplay'
+            : 'compact'
         );
       } else if (
         remoteCmd.action === 'seekRelative' ||
@@ -864,13 +929,7 @@ export const App: React.FC = () => {
   );
 
   const loadCategory = useCallback(
-    async (
-      catId: string,
-      query: string,
-      isInitialStartup = false,
-      sourceOverride?: MusicSource
-    ) => {
-      const activeSource = sourceOverride || musicSourceRef.current;
+    async (catId: string, query: string, isInitialStartup = false) => {
       searchAbortRef.current?.abort();
       const controller = new AbortController();
       searchAbortRef.current = controller;
@@ -889,7 +948,7 @@ export const App: React.FC = () => {
       }
 
       try {
-        const result = await searchVideos(query, null, controller.signal, activeSource);
+        const result = await searchVideos(query, null, controller.signal);
         if (controller.signal.aborted) return;
         if (result.items.length > 0) {
           setVideos(result.items);
@@ -897,7 +956,7 @@ export const App: React.FC = () => {
           try {
             localStorage.setItem(
               'carhub_cached_videos_meta',
-              JSON.stringify({ cat: catId, source: activeSource, ts: Date.now() })
+              JSON.stringify({ cat: catId, source: 'youtube', ts: Date.now() })
             );
           } catch {}
           if (!currentVideoRef.current || !isInitialStartup) {
@@ -918,20 +977,17 @@ export const App: React.FC = () => {
   );
 
   useEffect(() => {
-    // Không nạp nhạc nền / ghi đè carhub_last_video khi đang mở chế độ Co-Pilot trên điện thoại hành khách!
     if (copilotCode) {
       setIsLoadingVideos(false);
       return;
     }
     const startCat = selectedCategory || 'remix';
-    // Tối ưu gói Free: Nếu đã có cache nhạc < 30 phút trùng thể loại & nguồn -> mở tức thì 0 request server!
     try {
       const metaRaw = localStorage.getItem('carhub_cached_videos_meta');
       if (metaRaw && videosRef.current.length >= 6 && currentVideoRef.current) {
         const meta = JSON.parse(metaRaw);
         if (
           meta?.cat === startCat &&
-          meta?.source === musicSourceRef.current &&
           typeof meta?.ts === 'number' &&
           Date.now() - meta.ts < 30 * 60 * 1000
         ) {
@@ -940,7 +996,7 @@ export const App: React.FC = () => {
         }
       }
     } catch {}
-    loadCategory(startCat, getCategoryQuery(startCat), true, musicSourceRef.current);
+    loadCategory(startCat, getCategoryQuery(startCat), true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [copilotCode]);
 
@@ -948,7 +1004,7 @@ export const App: React.FC = () => {
     const onOnline = () => {
       if (videos.length === 0) {
         const cat = selectedCategory || 'remix';
-        loadCategory(cat, getCategoryQuery(cat), true, musicSourceRef.current);
+        loadCategory(cat, getCategoryQuery(cat), true);
       }
     };
     window.addEventListener('online', onOnline);
@@ -956,14 +1012,9 @@ export const App: React.FC = () => {
   }, [videos.length, selectedCategory, loadCategory]);
 
   const handleSearch = useCallback(
-    async (query: string, sourceOverride?: MusicSource) => {
+    async (query: string) => {
       const cleanQuery = query.trim();
       if (!cleanQuery) return;
-      const activeSource = sourceOverride || musicSourceRef.current;
-      if (activeSource !== musicSourceRef.current) {
-        musicSourceRef.current = activeSource;
-        setMusicSource(activeSource);
-      }
 
       searchAbortRef.current?.abort();
       const controller = new AbortController();
@@ -975,7 +1026,6 @@ export const App: React.FC = () => {
       setIsLoadingVideos(true);
       setNextContinuation(null);
 
-      // Mở ngay màn hình Kết quả tìm kiếm (browse) để thấy toàn bộ danh sách + nút "Xem thêm"
       setRailSection('browse');
 
       setRecentSearches((prev) => {
@@ -984,7 +1034,7 @@ export const App: React.FC = () => {
       });
 
       try {
-        const result = await searchVideos(cleanQuery, null, controller.signal, activeSource);
+        const result = await searchVideos(cleanQuery, null, controller.signal);
         if (controller.signal.aborted) return;
         setVideos(result.items);
         setNextContinuation(result.nextContinuation);
@@ -1004,24 +1054,7 @@ export const App: React.FC = () => {
     [playVideo]
   );
 
-  // Chuyển đổi 1 chạm nguồn phát nhạc YouTube <-> SoundCloud và nạp ngay danh sách của nguồn mới
-  const handleChangeMusicSource = useCallback(
-    (nextSource: MusicSource) => {
-      if (nextSource === musicSourceRef.current) return;
-      musicSourceRef.current = nextSource;
-      setMusicSource(nextSource);
-
-      if (searchQuery.trim() && !selectedCategory) {
-        handleSearch(searchQuery.trim(), nextSource);
-      } else {
-        const cat = selectedCategory || 'remix';
-        loadCategory(cat, getCategoryQuery(cat), false, nextSource);
-      }
-    },
-    [searchQuery, selectedCategory, handleSearch, loadCategory]
-  );
-
-  // Upgrade #5: Bật Đài phát thông minh (Auto-Mix) cho cả YouTube lẫn SoundCloud
+  // Upgrade #5: Bật Đài phát thông minh (Auto-Mix) cho YouTube
   const handleStartAutoMix = useCallback(async () => {
     if (!currentVideo || isLoadingMix) return;
     setIsLoadingMix(true);
@@ -1029,8 +1062,7 @@ export const App: React.FC = () => {
       const related = await fetchRadioMix(
         currentVideo.id,
         currentVideo.title,
-        currentVideo.uploaderName,
-        currentVideo.source
+        currentVideo.uploaderName
       );
       if (related.length > 0) {
         const newMix = [currentVideo, ...related.filter((r) => r.id !== currentVideo.id)];
@@ -1056,14 +1088,8 @@ export const App: React.FC = () => {
       let cursor: string | null = nextContinuation;
       let appended: VideoItem[] = [];
 
-      // Thử tối đa 2 trang nếu trang kế tiếp trên SoundCloud chứa trùng lặp / Go+ SNIP
       for (let step = 0; step < 2 && cursor; step++) {
-        const result = await searchVideos(
-          activeQuery,
-          cursor,
-          undefined,
-          musicSourceRef.current
-        );
+        const result = await searchVideos(activeQuery, cursor);
         const fresh = result.items.filter((item) => {
           if (existingIds.has(item.id)) return false;
           existingIds.add(item.id);
@@ -1139,8 +1165,7 @@ export const App: React.FC = () => {
       fetchRadioMix(
         currentVideo.id,
         currentVideo.title,
-        currentVideo.uploaderName,
-        currentVideo.source
+        currentVideo.uploaderName
       )
         .then((more) => {
           if (more.length > 0) {
@@ -1468,20 +1493,22 @@ export const App: React.FC = () => {
     [savedPlaces, notifyApp]
   );
 
-  // Chế độ Co-Pilot Hàng Ghế Sau (mở khi hành khách quét mã QR ?copilot=CODE)
+  // Chế độ Co-Pilot Hàng Ghế Sau (Lazy-loaded: chỉ tải JS này trên điện thoại hành khách quét QR ?copilot=CODE!)
   if (copilotCode) {
     return (
-      <CoPilotRemoteView
-        initialCode={copilotCode}
-        onExitCoPilot={() => {
-          setCopilotCode('');
-          try {
-            const u = new URL(window.location.href);
-            u.searchParams.delete('copilot');
-            window.history.replaceState({}, '', u.toString());
-          } catch {}
-        }}
-      />
+      <Suspense fallback={<div className="w-screen h-screen bg-slate-950" />}>
+        <LazyCoPilotRemoteView
+          initialCode={copilotCode}
+          onExitCoPilot={() => {
+            setCopilotCode('');
+            try {
+              const u = new URL(window.location.href);
+              u.searchParams.delete('copilot');
+              window.history.replaceState({}, '', u.toString());
+            } catch {}
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -1556,8 +1583,18 @@ export const App: React.FC = () => {
             onRemoveSavedPlace={handleRemoveSavedPlace}
             incomingNavTarget={incomingNavTarget}
             onConsumeIncomingNav={handleConsumeIncomingNav}
-            musicSource={musicSource}
-            onChangeMusicSource={handleChangeMusicSource}
+            turboMode={turboMode}
+            onToggleTurboMode={() => {
+              setTurboMode((prev) => {
+                const next = !prev;
+                notifyApp(
+                  next
+                    ? '⚡ Đã bật Chế độ Siêu Mượt CarPlay (0% Blur GPU • Tối ưu WebGL)'
+                    : '✨ Đã tắt Chế độ Siêu Mượt (bật lại hiệu ứng nền & nhà 3D đầy đủ)'
+                );
+                return next;
+              });
+            }}
             syncPullNonce={syncPullNonce}
             movieCommand={movieCommand}
             tvChannelCommand={tvChannelCommand}
@@ -1663,49 +1700,54 @@ export const App: React.FC = () => {
         )}
       </main>
 
-      <CarSearchModal
-        isOpen={isSearchModalOpen}
-        onClose={() => {
-          setIsSearchModalOpen(false);
-          setStartVoiceOnOpen(false);
-        }}
-        onSearch={handleSearch}
-        onVoiceCommand={handleVoiceCommand}
-        initialQuery={searchQuery}
-        musicSource={musicSource}
-        onChangeMusicSource={handleChangeMusicSource}
-        recentSearches={recentSearches}
-        onClearRecentSearches={() => setRecentSearches([])}
-        onRemoveRecentSearch={(itemToRemove) =>
-          setRecentSearches((prev) => prev.filter((item) => item !== itemToRemove))
-        }
-        variant={viewMode}
-        startVoice={startVoiceOnOpen}
-        artworkBackdrop={streamData?.thumbnailUrl || currentVideo?.thumbnail}
-        isLightTheme={isLightTheme}
-      />
+      {isSearchModalOpen && (
+        <Suspense fallback={null}>
+          <LazyCarSearchModal
+            isOpen={isSearchModalOpen}
+            onClose={() => {
+              setIsSearchModalOpen(false);
+              setStartVoiceOnOpen(false);
+            }}
+            onSearch={handleSearch}
+            onVoiceCommand={handleVoiceCommand}
+            initialQuery={searchQuery}
+            recentSearches={recentSearches}
+            onClearRecentSearches={() => setRecentSearches([])}
+            onRemoveRecentSearch={(itemToRemove) =>
+              setRecentSearches((prev) => prev.filter((item) => item !== itemToRemove))
+            }
+            variant={viewMode}
+            startVoice={startVoiceOnOpen}
+            isLightTheme={isLightTheme}
+          />
+        </Suspense>
+      )}
 
-      <PlaylistSyncModal
-        isOpen={syncModalOpen}
-        mode={syncModalMode}
-        onClose={() => setSyncModalOpen(false)}
-        onSwitchMode={setSyncModalMode}
-        currentTrack={currentVideo}
-        favorites={favorites}
-        onToggleFavoriteTrack={toggleFavoriteTrack}
-        playlists={playlists}
-        onToggleTrackInPlaylist={handleToggleTrackInPlaylist}
-        onCreatePlaylist={handleCreatePlaylist}
-        onDeletePlaylist={handleDeletePlaylist}
-        savedPlaces={savedPlaces}
-        syncCode={syncCode}
-        onSaveSyncCode={(code, skipAutoPush) => {
-          if (skipAutoPush) suppressNextAutoPushRef.current = true;
-          setSyncCode(code);
-        }}
-        onApplyPulledData={applyPulledSync}
-        isLightTheme={isLightTheme}
-      />
+      {syncModalOpen && (
+        <Suspense fallback={null}>
+          <LazyPlaylistSyncModal
+            isOpen={syncModalOpen}
+            mode={syncModalMode}
+            onClose={() => setSyncModalOpen(false)}
+            onSwitchMode={setSyncModalMode}
+            currentTrack={currentVideo}
+            favorites={favorites}
+            onToggleFavoriteTrack={toggleFavoriteTrack}
+            playlists={playlists}
+            onToggleTrackInPlaylist={handleToggleTrackInPlaylist}
+            onCreatePlaylist={handleCreatePlaylist}
+            onDeletePlaylist={handleDeletePlaylist}
+            savedPlaces={savedPlaces}
+            syncCode={syncCode}
+            onSaveSyncCode={(code, skipAutoPush) => {
+              if (skipAutoPush) suppressNextAutoPushRef.current = true;
+              setSyncCode(code);
+            }}
+            onApplyPulledData={applyPulledSync}
+            isLightTheme={isLightTheme}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

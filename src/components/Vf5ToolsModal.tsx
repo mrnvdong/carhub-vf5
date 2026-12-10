@@ -851,7 +851,7 @@ export const Vf5ToolsModal: React.FC<Vf5ToolsModalProps> = ({
                   <span>Bộ chỉnh âm thanh DSP 5 băng tần (Loa VF5)</span>
                 </h3>
                 <p className={`text-xs font-semibold ${theme.textSub}`}>
-                  Áp dụng trực tiếp cho cả YouTube (qua Note 8 HomeServer — 0% iframe) và SoundCloud.
+                  Áp dụng trực tiếp cho toàn bộ Nhạc &amp; Video YouTube (qua Note 8 HomeServer — 0% iframe).
                 </p>
               </div>
 
@@ -876,7 +876,7 @@ export const Vf5ToolsModal: React.FC<Vf5ToolsModalProps> = ({
                         <span>{p.label}</span>
                       </div>
                       <p
-                        className={`text-[10px] mt-0.5 leading-snug ${
+                        className={`text-[0.7rem] mt-0.5 leading-snug ${
                           active ? 'text-sky-100' : theme.textSub
                         }`}
                       >

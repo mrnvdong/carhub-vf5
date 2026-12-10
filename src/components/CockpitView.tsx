@@ -38,6 +38,8 @@ import {
   Star,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
+  ChevronUp,
   RefreshCw,
   Wifi,
   Maximize2,
@@ -54,7 +56,6 @@ import {
   ActiveNavSummary,
   CockpitNavControls,
   MapTheme,
-  MusicSource,
   PendingNavTarget,
   RepeatMode,
   SavedPlace,
@@ -91,9 +92,6 @@ export interface VideoSlotRect {
 interface CockpitViewProps {
   isVisible: boolean;
   isVideoMode: boolean;
-  isSoundCloudTrack: boolean;
-  musicSource: MusicSource;
-  onChangeMusicSource: (source: MusicSource) => void;
   onToggleViewMode: () => void;
   onVideoSlotRectChange: (rect: VideoSlotRect | null) => void;
   onDraggingSplitChange: (dragging: boolean) => void;
@@ -167,9 +165,6 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(
   ({
     isVisible,
     isVideoMode,
-    isSoundCloudTrack,
-    musicSource,
-    onChangeMusicSource,
     onToggleViewMode,
     onVideoSlotRectChange,
     onDraggingSplitChange,
@@ -255,6 +250,80 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(
     const [tvOnlyLive, setTvOnlyLive] = useState<boolean>(false);
     const [tvFailedLogos, setTvFailedLogos] = useState<Record<string, boolean>>({});
     const [showNewsPicker, setShowNewsPicker] = useState<boolean>(false);
+
+    // Chế độ HUD 1 dòng gọn cho màn VF5 8" / CarPlay (tự kích hoạt khi màn thấp <= 540px hoặc cỡ chữ To VF5 / Siêu Đại!)
+    const [hudMode, setHudMode] = useState<'auto' | 'compact' | 'full'>(() => {
+      try {
+        const saved = localStorage.getItem('carhub_cockpit_hud_mode_v1');
+        if (saved === 'compact' || saved === 'full') return saved;
+      } catch {}
+      return 'auto';
+    });
+    const [viewportHeight, setViewportHeight] = useState<number>(() =>
+      typeof window !== 'undefined' ? window.innerHeight || 480 : 480
+    );
+    useEffect(() => {
+      if (typeof window === 'undefined') return;
+      const onResize = () => setViewportHeight(window.innerHeight || 480);
+      window.addEventListener('resize', onResize);
+      return () => window.removeEventListener('resize', onResize);
+    }, []);
+
+    const isCompactHud =
+      hudMode === 'compact' ||
+      (hudMode === 'auto' &&
+        (viewportHeight <= 540 || uiScale === 'xlarge' || uiScale === 'carplay'));
+
+    const handleToggleCompactHud = useCallback(
+      (e: React.MouseEvent) => {
+        e.stopPropagation();
+        const next: 'compact' | 'full' = isCompactHud ? 'full' : 'compact';
+        setHudMode(next);
+        try {
+          localStorage.setItem('carhub_cockpit_hud_mode_v1', next);
+        } catch {}
+        onNotifyToast(
+          next === 'compact'
+            ? 'Đã thu gọn HUD 1 dòng — mở rộng tối đa không gian Nhạc & Video VF5'
+            : 'Đã mở rộng HUD 2 dòng chi tiết'
+        );
+      },
+      [isCompactHud, onNotifyToast]
+    );
+
+    const scaleShortPct =
+      uiScale === 'compact'
+        ? '92%'
+        : uiScale === 'normal'
+        ? '108%'
+        : uiScale === 'large'
+        ? '124%'
+        : uiScale === 'xlarge'
+        ? '140%'
+        : '158%';
+
+    const handleQuickCycleScale = useCallback(() => {
+      const next: UiScale =
+        uiScale === 'large'
+          ? 'xlarge'
+          : uiScale === 'xlarge'
+          ? 'carplay'
+          : uiScale === 'carplay'
+          ? 'normal'
+          : uiScale === 'normal'
+          ? 'large'
+          : 'normal';
+      const label =
+        next === 'normal'
+          ? 'Vừa (108%)'
+          : next === 'large'
+          ? 'Rõ (124%)'
+          : next === 'xlarge'
+          ? 'To VF5 (140%)'
+          : 'Siêu Đại 8" (158%)';
+      onChangeUiScale(next);
+      onNotifyToast(`Cỡ giao diện: ${label}`);
+    }, [uiScale, onChangeUiScale, onNotifyToast]);
 
     const handleActiveNavChange = useCallback(
       (summary: ActiveNavSummary | null) => {
@@ -406,7 +475,7 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(
       [tv, tvDisplayedChannels, tvBaseChannels]
     );
 
-    const effectiveVideoMode = isVideoMode && !isSoundCloudTrack;
+    const effectiveVideoMode = isVideoMode;
     const showVideoSlot =
       isVisible && effectiveVideoMode && !cockpitTvMode && !cockpitNewsMode && !isMapExpanded;
     const showTvSlot =
@@ -816,14 +885,14 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
-                    <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[9px] font-black shrink-0">
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[0.62rem] font-black shrink-0">
                       BÁO AUDIO
                     </span>
                     <h4 className={`text-xs sm:text-sm font-extrabold truncate ${theme.text}`}>
                       {news.activeItem?.title || 'Chạm Phát để nghe bản tin Báo Mới'}
                     </h4>
                   </div>
-                  <p className={`text-[11px] font-bold truncate ${theme.textSub}`}>
+                  <p className={`text-[0.72rem] font-bold truncate ${theme.textSub}`}>
                     {news.activeItem
                       ? `${news.activeItem.publisherName}${
                           news.activeVoice
@@ -899,14 +968,14 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(
                 </div>
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
-                    <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-black shrink-0">
+                    <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[0.62rem] font-black shrink-0">
                       {tv.activeChannel.isRadio ? 'FM' : 'LIVE'}
                     </span>
                     <h4 className={`text-xs sm:text-sm font-extrabold truncate ${theme.text}`}>
                       {tv.activeChannel.name}
                     </h4>
                   </div>
-                  <p className={`text-[11px] font-bold truncate ${theme.textSub}`}>
+                  <p className={`text-[0.72rem] font-bold truncate ${theme.textSub}`}>
                     {tv.activeChannel.group} • {tv.playerStatus.isPlaying ? 'Đang phát nền' : 'Đã tạm dừng'}
                   </p>
                 </div>
@@ -973,7 +1042,7 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(
                     {streamData.title}
                   </h4>
                   <p
-                    className={`text-[11px] font-bold truncate ${
+                    className={`text-[0.72rem] font-bold truncate ${
                       isLightTheme ? 'text-emerald-700' : 'text-emerald-300'
                     }`}
                   >
@@ -1030,18 +1099,203 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(
               <div
                 ref={telemetryCardRef}
                 onClick={gpsStatus !== 'active' ? requestGps : undefined}
-                className={`cockpit-pane-cq cockpit-telemetry-card shrink-0 rounded-2xl sm:rounded-3xl border px-3 py-2 short:px-2.5 short:py-1.5 transition-colors ${
+                className={`cockpit-pane-cq cockpit-telemetry-card shrink-0 rounded-2xl sm:rounded-3xl border ${
+                  isCompactHud ? 'px-2.5 py-1.5' : 'px-3 py-2 short:px-2.5 short:py-1.5'
+                } transition-colors ${
                   isDangerOverLimit
                     ? 'bg-rose-600 border-rose-300 ring-2 ring-rose-400/70 shadow-2xl'
                     : theme.cardElevated
                 } ${
                   gpsStatus !== 'active'
                     ? isLightTheme
-                      ? 'cursor-pointer hover:bg-white'
-                      : 'cursor-pointer hover:bg-white/[0.11]'
+                      ? 'cursor-pointer hover:bg-slate-50'
+                      : 'cursor-pointer hover:bg-[#17243d]'
                     : ''
                 }`}
               >
+              {isCompactHud ? (
+                /* CHẾ ĐỘ HUD GỌN 1 DÒNG (Tối ưu màn VF5 8" / CarPlay -> Nhường +35% chiều cao cho Nhạc, Lời Karaoke & Video!) */
+                <div className="flex items-center justify-between gap-1.5 min-h-[2.45rem]">
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-baseline gap-0.5">
+                      <span
+                        className={`text-2xl sm:text-3xl font-black tabular-nums tracking-tighter leading-none ${
+                          isDangerOverLimit
+                            ? 'text-white'
+                            : speedKmh === null
+                            ? theme.text
+                            : isOverLimit
+                            ? isLightTheme
+                              ? 'text-amber-600'
+                              : 'text-amber-300'
+                            : isLightTheme
+                            ? 'text-emerald-700'
+                            : 'text-emerald-300'
+                        }`}
+                      >
+                        {speedKmh !== null ? speedKmh : '0'}
+                      </span>
+                      <span
+                        className={`text-[0.6rem] font-black uppercase ${
+                          isDangerOverLimit ? 'text-rose-100' : theme.textMuted
+                        }`}
+                      >
+                        km/h
+                      </span>
+                    </div>
+
+                    {activeLimit !== null && (
+                      <div
+                        className={`w-9 h-9 rounded-full bg-white text-slate-950 border-[3px] border-[#e11d48] flex items-center justify-center shrink-0 shadow ${
+                          isDangerOverLimit ? 'scale-105 ring-2 ring-white animate-pulse' : ''
+                        }`}
+                      >
+                        <span className="text-xs font-black tracking-tighter leading-none">
+                          {activeLimit}
+                        </span>
+                      </div>
+                    )}
+
+                    {roadInfo?.parkingRestriction && (
+                      <ParkingSignSvg
+                        type={roadInfo.parkingRestriction.type}
+                        className="w-8 h-8 shrink-0 drop-shadow"
+                      />
+                    )}
+                  </div>
+
+                  {/* Giữa: Ưu tiên Ngã rẽ Dẫn đường (nếu có) hoặc Tên đường + Cảnh báo Camera */}
+                  <div className="min-w-0 flex-1 flex items-center gap-1.5">
+                    {cockpitNavSummary ? (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className={`min-w-0 flex-1 rounded-xl px-2 py-1 flex items-center justify-between gap-1.5 ${
+                          isLightTheme ? 'bg-blue-600 text-white' : 'bg-sky-500/30 border border-sky-400/50 text-white'
+                        }`}
+                      >
+                        <span className="text-xs font-black truncate">
+                          {cockpitNavSummary.isRerouting
+                            ? 'Đang tính lại đường...'
+                            : `${cockpitNavSummary.nextArrow} ${cockpitNavSummary.nextInstruction}${
+                                cockpitNavSummary.nextDistM > 0 ? ` (${cockpitNavSummary.nextDistM}m)` : ''
+                              }`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => navControlsRef.current?.cancelRoute()}
+                          aria-label="Hủy lộ trình dẫn đường"
+                          className="w-6 h-6 rounded-full bg-white/20 hover:bg-rose-500 text-white flex items-center justify-center shrink-0"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        {roadInfo?.roadRef && (
+                          <span
+                            className={`cq-hide-sm px-1.5 py-0.5 rounded border text-[0.62rem] font-black shrink-0 leading-none ${
+                              isDangerOverLimit
+                                ? 'bg-white/20 border-white/40 text-white'
+                                : isLightTheme
+                                ? 'bg-blue-100 border-blue-300 text-blue-900'
+                                : 'bg-sky-500/25 border-sky-400/50 text-sky-200'
+                            }`}
+                          >
+                            {roadInfo.roadRef}
+                          </span>
+                        )}
+                        <span
+                          className={`text-xs font-extrabold truncate ${
+                            isDangerOverLimit ? 'text-white' : theme.text
+                          }`}
+                        >
+                          {roadInfo?.roadName ? (
+                            roadInfo.roadName
+                          ) : gpsStatus === 'active' ? (
+                            <>
+                              <span className="cq-hide-sm">Đang dò đường...</span>
+                              <span className="cq-show-sm">GPS</span>
+                            </>
+                          ) : (
+                            <>
+                              <span className="cq-hide-sm">Bật GPS</span>
+                              <span className="cq-show-sm">GPS</span>
+                            </>
+                          )}
+                        </span>
+                        {(telemetry.nearbyCustomHazard || primaryHazard) && (
+                          <span className="px-1.5 py-0.5 rounded-full text-[0.62rem] font-black bg-rose-600 text-white shrink-0 animate-pulse">
+                            Cam
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </div>
+
+                  {/* Phải: Loa cảnh báo + Pin VF5 + Giờ + Nút mở rộng HUD */}
+                  <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextOn = !speedAlertSound;
+                        onToggleSpeedAlertSound();
+                        onNotifyToast(
+                          nextOn
+                            ? 'Đã bật giọng nói cảnh báo giao thông'
+                            : 'Đã tắt giọng nói cảnh báo (chỉ hiện biển báo)'
+                        );
+                      }}
+                      aria-label="Bật hoặc tắt giọng nói cảnh báo tốc độ"
+                      className={`w-7 h-7 rounded-full border flex items-center justify-center active:scale-90 ${
+                        speedAlertSound
+                          ? isLightTheme
+                            ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
+                            : 'bg-emerald-500/20 border-emerald-400/45 text-emerald-300'
+                          : theme.iconBtn
+                      }`}
+                    >
+                      {speedAlertSound ? <Bell className="w-3.5 h-3.5" /> : <BellOff className="w-3.5 h-3.5" />}
+                    </button>
+
+                    {onOpenVf5Tools && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenVf5Tools('ev')}
+                        title="Pin VF5, Hành trình, DSP Loa & HUD kính lái"
+                        className={`h-7 px-2 rounded-full border text-[0.68rem] font-black tabular-nums flex items-center gap-0.5 active:scale-95 ${
+                          batterySoc <= 20
+                            ? 'bg-rose-600 border-rose-300 text-white'
+                            : isLightTheme
+                            ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                            : 'bg-emerald-500/20 border-emerald-400/45 text-emerald-300'
+                        }`}
+                      >
+                        <Zap className="w-3 h-3 fill-current" />
+                        <span>{batterySoc}%</span>
+                      </button>
+                    )}
+
+                    <span
+                      className={`cq-hide-md text-xs font-mono font-black tabular-nums px-0.5 ${
+                        isDangerOverLimit ? 'text-white' : theme.text
+                      }`}
+                    >
+                      {clockTime}
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={handleToggleCompactHud}
+                      aria-label="Mở rộng thẻ thông số lái xe 2 dòng"
+                      title="Mở rộng HUD 2 dòng chi tiết"
+                      className={`w-7 h-7 rounded-full border flex items-center justify-center active:scale-90 ${theme.iconBtn}`}
+                    >
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
               {/* Hàng 1: Tốc độ + Biển P.127 (trái)  <--->  Giờ + Thời tiết (phải) */}
               <div className="flex items-center justify-between gap-2 min-h-[2.75rem]">
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -1186,7 +1440,8 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(
                   )}
                 </div>
 
-                {/* Cụm Đồng hồ + Thời tiết góc phải */}
+                {/* Cụm Đồng hồ + Thời tiết + Nút thu gọn HUD góc phải */}
+                <div className="flex items-center gap-1.5 shrink-0">
                 <div className="flex flex-col items-end justify-center shrink-0 text-right">
                   <span
                     className={`text-xl sm:text-2xl short:text-xl font-mono font-black tracking-tight leading-none tabular-nums ${
@@ -1224,6 +1479,16 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(
                       </span>
                     )}
                   </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleToggleCompactHud}
+                  aria-label="Thu gọn thẻ thông số lái xe về 1 dòng"
+                  title="Thu gọn HUD 1 dòng (tăng diện tích Nhạc & Video)"
+                  className={`w-8 h-8 rounded-full border flex items-center justify-center active:scale-90 ${theme.iconBtn}`}
+                >
+                  <ChevronUp className="w-4 h-4" />
+                </button>
                 </div>
               </div>
 
@@ -1447,6 +1712,8 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(
                   </div>
                 </div>
               )}
+                </>
+              )}
             </div>
 
             {/* =================================================================
@@ -1502,10 +1769,7 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(
                       onChangeCockpitNewsMode(false);
                       setShowTvPicker(false);
                       setShowNewsPicker(false);
-                      if (isSoundCloudTrack || musicSource === 'soundcloud') {
-                        onChangeMusicSource('youtube');
-                        if (!isVideoMode) onToggleViewMode();
-                      } else if (!isVideoMode) {
+                      if (!isVideoMode) {
                         onToggleViewMode();
                       }
                     }}
@@ -1756,52 +2020,37 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(
                   </div>
                 ) : (
                   <div className="flex items-center justify-between gap-1.5 min-w-0 h-9">
-                    {effectiveVideoMode ? (
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {effectiveVideoMode && (
+                        <button
+                          type="button"
+                          onClick={onOpenFullVideo}
+                          aria-label="Mở Video YouTube toàn màn hình nguyên màn"
+                          title="Phóng to Video tràn kín 100% toàn màn hình"
+                          className={`h-9 px-2.5 rounded-xl border text-xs font-black flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-95 transition shadow-sm ${
+                            isLightTheme
+                              ? 'bg-blue-600 hover:bg-blue-700 border-blue-600 text-white'
+                              : 'bg-sky-400 hover:bg-sky-300 border-sky-300 text-slate-950'
+                          }`}
+                        >
+                          <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>Toàn màn</span>
+                        </button>
+                      )}
+
                       <button
                         type="button"
-                        onClick={onOpenFullVideo}
-                        aria-label="Mở Video YouTube toàn màn hình nguyên màn"
-                        title="Phóng to Video tràn kín 100% toàn màn hình"
-                        className={`h-9 px-3 rounded-xl border text-xs font-black flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-95 transition shadow-sm ${
-                          isLightTheme
-                            ? 'bg-blue-600 hover:bg-blue-700 border-blue-600 text-white'
-                            : 'bg-sky-400 hover:bg-sky-300 border-sky-300 text-slate-950'
-                        }`}
+                        onClick={handleQuickCycleScale}
+                        aria-label="Phóng to hoặc đổi nhanh cỡ chữ giao diện VF5"
+                        title={`Cỡ giao diện hiện tại: ${scaleShortPct} • Chạm để phóng to nhanh`}
+                        className={`h-9 px-2.5 rounded-xl border text-xs font-black flex items-center gap-1 whitespace-nowrap shrink-0 active:scale-95 transition ${theme.iconBtn}`}
                       >
-                        <Maximize2 className="w-3.5 h-3.5 shrink-0" />
-                        <span>Toàn màn hình</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onChangeMusicSource(musicSource === 'soundcloud' ? 'youtube' : 'soundcloud')
-                        }
-                        title={
-                          musicSource === 'soundcloud'
-                            ? 'Đang dùng nguồn SoundCloud • Bấm để đổi sang YouTube'
-                            : 'Đang dùng nguồn YouTube • Bấm để đổi sang SoundCloud'
-                        }
-                        className={`h-9 px-2.5 rounded-xl border text-xs font-black flex items-center gap-1 whitespace-nowrap shrink-0 active:scale-95 transition ${
-                          musicSource === 'soundcloud' || isSoundCloudTrack
-                            ? 'bg-[#ff5500] border-orange-400 text-white shadow-sm'
-                            : theme.iconBtn
-                        }`}
-                      >
-                        {musicSource === 'soundcloud' || isSoundCloudTrack ? (
-                          <>
-                            <span>☁️</span>
-                            <span className="mc-hide-xs">SoundCloud</span>
-                            <span className="mc-show-xs">SC</span>
-                          </>
-                        ) : (
-                          <>
-                            <span className="text-rose-500">▶</span>
-                            <span>YouTube</span>
-                          </>
+                        <span className={isLightTheme ? 'text-blue-700' : 'text-sky-300'}>A+</span>
+                        {!effectiveVideoMode && (
+                          <span className="mc-hide-sm tabular-nums">{scaleShortPct}</span>
                         )}
                       </button>
-                    )}
+                    </div>
 
                     <div className="flex items-center gap-1 shrink-0">
                       <button
@@ -2003,8 +2252,10 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(
                     <div className="flex-1 min-h-0 flex flex-col gap-2 short:gap-1.5 overflow-hidden">
                       {/* Ảnh đại diện + Tiêu đề bài báo + Nguồn */}
                       <div className="flex items-center gap-2.5 shrink-0">
-                        <div
+                        <button
+                          type="button"
                           onClick={news.togglePlay}
+                          aria-label={news.isPlaying ? 'Tạm dừng báo audio' : 'Phát báo audio'}
                           className={`relative w-16 h-12 sm:w-20 sm:h-14 short:w-14 short:h-10 rounded-xl overflow-hidden shrink-0 border shadow cursor-pointer bg-slate-900 ${
                             isLightTheme ? 'border-slate-300' : 'border-white/15'
                           }`}
@@ -2025,15 +2276,16 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(
                               <Loader2 className="w-5 h-5 text-amber-400 animate-spin" />
                             </div>
                           )}
-                        </div>
+                        </button>
 
                         <div className="min-w-0 flex-1">
-                          <h3
+                          <button
+                            type="button"
                             onClick={() => setShowNewsPicker(true)}
-                            className={`text-xs sm:text-sm font-black line-clamp-2 leading-snug cursor-pointer ${theme.text}`}
+                            className={`text-left text-xs sm:text-sm font-black line-clamp-2 leading-snug cursor-pointer ${theme.text}`}
                           >
                             {news.activeArticle?.title || news.activeItem.title}
-                          </h3>
+                          </button>
                           <p className={`text-[0.68rem] font-extrabold truncate mt-0.5 ${theme.textSub}`}>
                             {news.activeArticle?.publisherName || news.activeItem.publisherName} •{' '}
                             {news.activeVoice
@@ -2158,10 +2410,11 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(
                           />
                           <input
                             type="search"
+                            aria-label="Tìm nhanh kênh truyền hình hoặc radio"
                             value={tvSearch}
                             onChange={(e) => setTvSearch(e.target.value)}
                             placeholder="Tìm VTV, VOV, TV360..."
-                            className={`w-full h-10 pl-9 pr-8 rounded-xl border text-xs font-bold focus:outline-none ${theme.input}`}
+                            className={`w-full h-10 pl-9 pr-8 rounded-xl border text-xs font-bold focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${theme.input}`}
                           />
                           {tvSearch && (
                             <button
@@ -2400,8 +2653,8 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(
                   )}
                 </div>
               ) : effectiveVideoMode ? (
-                <div className="flex-1 min-h-0 flex flex-col gap-2 short:gap-1.5">
-                  {/* Sân khấu 16:9 chuẩn container-type: size -> Video luôn nền đen chuẩn điện ảnh */}
+                <div className="flex-1 min-h-0 flex flex-col gap-1.5 short:gap-1">
+                  {/* Sân khấu 16:9 chuẩn container-type: size -> Video giãn tối đa chiều rộng/cao khung */}
                   <div className="media-stage relative h-[185px] xs:h-[210px] car:h-auto car:flex-1 car:min-h-0 w-full flex items-center justify-center">
                     <div
                       ref={videoSlotRef}
@@ -2414,30 +2667,32 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(
                         src={streamData.thumbnailUrl}
                         alt=""
                         aria-hidden="true"
-                        className="w-full h-full object-cover opacity-25 blur-sm scale-105 pointer-events-none"
+                        className="w-full h-full object-cover opacity-25 pointer-events-none"
                       />
                     </div>
                   </div>
 
-                  {/* Thông tin Video căn giữa thoáng rộng 100% bề ngang */}
-                  <div className="shrink-0 text-center px-1 vshort:flex vshort:items-center vshort:justify-center vshort:gap-1.5">
+                  {/* Thông tin Video gọn 1 dòng để nhường tối đa diện tích hình 16:9 */}
+                  <div className="shrink-0 flex items-center justify-center gap-1.5 px-1 min-w-0">
                     <h3
-                      className={`text-xs sm:text-sm font-extrabold truncate leading-snug ${theme.text}`}
+                      className={`text-xs sm:text-sm font-extrabold truncate leading-tight ${theme.text}`}
                     >
                       {streamData.title}
                     </h3>
-                    <p className={`text-[11px] font-semibold truncate vshort:hidden ${theme.textSub}`}>
-                      {streamData.uploader}
-                    </p>
+                    <span className={`mc-hide-sm text-[0.72rem] font-semibold shrink-0 ${theme.textSub}`}>
+                      • {streamData.uploader}
+                    </span>
                   </div>
                 </div>
               ) : (
-                  <div className="flex-1 min-h-0 flex flex-col gap-2 short:gap-1.5 overflow-hidden">
-                  {/* Thông tin Bài hát + Ảnh bìa rộng rãi 100% bề ngang */}
-                  <div className="flex items-center gap-2.5 sm:gap-3 shrink-0 px-0.5">
-                    <div
+                <div className="flex-1 min-h-0 flex flex-col gap-1.5 short:gap-1 overflow-hidden">
+                  {/* Thông tin Bài hát + Ảnh bìa luôn shrink-0 không bao giờ bị cắt nửa chữ kể cả ở mức 158% Siêu Đại! */}
+                  <div className="flex items-center gap-2.5 shrink-0 px-0.5">
+                    <button
+                      type="button"
                       onClick={onTogglePlay}
-                      className={`relative w-14 h-14 sm:w-16 sm:h-16 short:w-12 short:h-12 rounded-2xl overflow-hidden shrink-0 border shadow-lg cursor-pointer bg-black transition-transform duration-300 ${
+                      aria-label={isPlaying ? 'Tạm dừng nhạc' : 'Phát nhạc'}
+                      className={`relative w-12 h-12 sm:w-14 sm:h-14 short:w-11 short:h-11 rounded-2xl overflow-hidden shrink-0 border shadow-lg cursor-pointer bg-black transition-transform duration-300 ${
                         isLightTheme ? 'border-slate-300' : 'border-white/20'
                       } ${isPlaying && !isBuffering ? 'scale-100' : 'scale-95'}`}
                     >
@@ -2451,25 +2706,27 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(
                           <Loader2 className="w-5 h-5 text-white animate-spin" />
                         </div>
                       )}
-                    </div>
+                    </button>
 
-                    <div className="min-w-0 flex-1">
+                    <div className="min-w-0 flex-1 py-0.5">
                       <h3
-                        className={`text-sm sm:text-base short:text-xs font-extrabold line-clamp-2 leading-snug ${theme.text}`}
+                        className={`text-sm font-extrabold ${
+                          uiScale === 'carplay' ? 'line-clamp-1' : 'line-clamp-2 short:line-clamp-1'
+                        } leading-snug ${theme.text}`}
                       >
                         {streamData.title}
                       </h3>
                       <p
-                        className={`text-[11px] sm:text-xs font-semibold truncate mt-0.5 ${theme.textSub}`}
+                        className={`text-[0.74rem] sm:text-xs font-semibold truncate leading-snug mt-0.5 ${theme.textSub}`}
                       >
                         {streamData.uploader}
                       </p>
                     </div>
                   </div>
 
-                  {/* Khung lời bài hát Karaoke giãn mượt kín phần giữa, luôn cân đối mọi chiều cao */}
+                  {/* Khung lời bài hát Karaoke co giãn linh hoạt (min-h-0) không ép tràn khung ở 158%! */}
                   <div
-                    className={`flex-1 min-h-[48px] rounded-2xl border px-3 py-2 short:py-1.5 flex flex-col justify-center text-center shadow-inner overflow-hidden ${theme.well}`}
+                    className={`flex-1 min-h-[2rem] rounded-2xl border px-2.5 py-1.5 short:py-1 flex flex-col justify-center text-center shadow-inner overflow-hidden ${theme.well}`}
                   >
                     {currentLyricText ? (
                       <>
@@ -2488,9 +2745,9 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(
                       </>
                     ) : (
                       <p
-                        className={`text-xs sm:text-sm font-bold line-clamp-2 ${theme.textMuted}`}
+                        className={`text-xs sm:text-sm font-bold truncate ${theme.textMuted}`}
                       >
-                        🎵 Vuốt ⇄ để qua bài • Chạm đúp thả tim ❤️
+                        Vuốt ⇄ qua bài • Chạm đúp ❤️
                       </p>
                     )}
                   </div>
