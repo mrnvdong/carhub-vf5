@@ -86,20 +86,20 @@ const MOVIE_SOURCE_OPTIONS: Array<{
   { id: 'kkphim', icon: '🎬', label: 'KKPhim', activeClass: 'bg-violet-600 text-white shadow' },
   { id: 'vsmov', icon: '🍿', label: 'VSMov', activeClass: 'bg-rose-600 text-white shadow' },
   { id: 'cobephim', icon: '🎀', label: 'CoBePhim', activeClass: 'bg-fuchsia-600 text-white shadow' },
-  { id: 'k20', icon: '⚡', label: 'K20 4K', activeClass: 'bg-amber-500 text-slate-950 shadow' },
+  { id: 'nguonc', icon: '⚡', label: 'NguonC', activeClass: 'bg-amber-500 text-slate-950 shadow' },
 ];
 
 function getSourceLabel(src: MovieSource): string {
   if (src === 'vsmov') return 'VSMov';
   if (src === 'cobephim') return 'CoBePhim';
-  if (src === 'k20') return 'K20';
+  if (src === 'nguonc' || src === 'k20') return 'NguonC';
   return 'KKPhim';
 }
 
 function getSourceBadgeClass(src: MovieSource): string {
   if (src === 'vsmov') return 'bg-rose-600 text-white';
   if (src === 'cobephim') return 'bg-fuchsia-600 text-white';
-  if (src === 'k20') return 'bg-amber-500 text-slate-950';
+  if (src === 'nguonc' || src === 'k20') return 'bg-amber-500 text-slate-950';
   return 'bg-violet-600 text-white';
 }
 
@@ -117,12 +117,16 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
   const theme = getCarTheme(isLightTheme);
   const browseScrollRef = useRef<HTMLDivElement>(null);
 
-  // 4 kho phim sạch QC chuẩn CarPlay: KKPhim | VSMov | CoBePhim | K20 (Phim 4K & CLB Phim Xưa)
+  // 4 kho phim hoạt động 100% chuẩn CarPlay: KKPhim | VSMov | CoBePhim | NguonC (tự động chuyển 'k20' cũ sang 'nguonc')
   const [movieSource, setMovieSourceState] = useState<MovieSource>(() => {
     try {
       const saved = localStorage.getItem('carhub_movie_source');
-      if (saved === 'vsmov' || saved === 'cobephim' || saved === 'k20') {
+      if (saved === 'vsmov' || saved === 'cobephim' || saved === 'nguonc') {
         return saved;
+      }
+      if (saved === 'k20') {
+        localStorage.setItem('carhub_movie_source', 'nguonc');
+        return 'nguonc';
       }
       return 'kkphim';
     } catch {
@@ -162,8 +166,8 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
         ? '🍿 Đã chuyển sang VSMov (1080p Sạch QC & Chiếu rạp)'
         : nextSource === 'cobephim'
         ? '🎀 Đã chuyển sang CoBePhim (Song Ngữ & Đa Server KK/VS)'
-        : nextSource === 'k20'
-        ? '⚡ Đã chuyển sang K20 (Phim 4K & CLB Phim Xưa)'
+        : nextSource === 'nguonc'
+        ? '⚡ Đã chuyển sang NguonC (33.800+ phim & Tự ghép HLS Sạch QC)'
         : '🎬 Đã chuyển sang KKPhim (1080p HLS Sạch QC)'
     );
   };
@@ -230,9 +234,9 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
       setIsLoadingList(true);
       setListError(null);
       try {
-        // Tìm gộp cả 4 kho phim song song (KKPhim + VSMov + CoBePhim + K20 4K) khi có từ khóa & bật chế độ gộp!
+        // Tìm gộp cả 4 kho phim song song (KKPhim + VSMov + CoBePhim + NguonC) khi có từ khóa & bật chế độ gộp!
         if (searchKeyword && searchAllSources) {
-          const sources: MovieSource[] = ['k20', 'kkphim', 'vsmov', 'cobephim'];
+          const sources: MovieSource[] = ['kkphim', 'vsmov', 'cobephim', 'nguonc'];
           const settled = await Promise.allSettled(
             sources.map((src) =>
               fetchMovieList({
@@ -266,7 +270,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
             const lowLang = (m.lang || '').toLowerCase();
             if (lowLang.includes('thuyết minh') || lowLang.includes('lồng tiếng')) s += 3;
             if (lowLang.includes('song ngữ')) s += 2;
-            if (m.source === 'k20') s += 1;
+            if (m.source === 'kkphim' || m.source === 'vsmov') s += 1;
             return s;
           };
           merged.sort((a, b) => scoreMovie(b) - scoreMovie(a));
@@ -286,9 +290,9 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
           type: activeTab,
           page,
           limit: 24,
-          category: movieSource === 'k20' ? '' : selectedGenre,
-          country: movieSource === 'k20' ? '' : selectedCountry,
-          year: movieSource === 'cobephim' || movieSource === 'k20' ? '' : selectedYear,
+          category: selectedGenre,
+          country: selectedCountry,
+          year: movieSource === 'cobephim' ? '' : selectedYear,
           sortLang: movieSource === 'kkphim' ? selectedSortLang : '',
           keyword: searchKeyword,
         });
@@ -333,9 +337,9 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
   ]);
 
   const activeFiltersCount =
-    (movieSource !== 'k20' && selectedGenre ? 1 : 0) +
-    (movieSource !== 'k20' && selectedCountry ? 1 : 0) +
-    (movieSource !== 'cobephim' && movieSource !== 'k20' && selectedYear ? 1 : 0) +
+    (selectedGenre ? 1 : 0) +
+    (selectedCountry ? 1 : 0) +
+    (movieSource !== 'cobephim' && selectedYear ? 1 : 0) +
     (movieSource === 'kkphim' && selectedSortLang ? 1 : 0);
 
   const clearAllFilters = () => {
@@ -691,7 +695,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
 
           {movieDetail && (
             <div className="flex items-center gap-1.5 shrink-0">
-              {(['kkphim', 'vsmov', 'cobephim', 'k20'] as MovieSource[])
+              {(['kkphim', 'vsmov', 'cobephim', 'nguonc'] as MovieSource[])
                 .filter((s) => s !== activeSrc)
                 .slice(0, 2)
                 .map((other) => (
@@ -1066,7 +1070,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
                   ? isLightTheme
                     ? 'bg-fuchsia-100 border-fuchsia-300 text-fuchsia-700'
                     : 'bg-fuchsia-500/20 border-fuchsia-400/45 text-fuchsia-300'
-                  : movieSource === 'k20'
+                  : movieSource === 'nguonc'
                   ? isLightTheme
                     ? 'bg-amber-100 border-amber-300 text-amber-800'
                     : 'bg-amber-500/20 border-amber-400/45 text-amber-300'
@@ -1097,8 +1101,8 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
                   ? `Lịch sử phim đang xem (${history.length})`
                   : searchKeyword
                   ? `Kết quả "${searchKeyword}" (${totalItems} phim)`
-                  : movieSource === 'k20'
-                  ? 'K20 Tổng Hợp • Phim 4K & CLB Phim Xưa MP4'
+                  : movieSource === 'nguonc'
+                  ? `${totalItems > 0 ? `${totalItems.toLocaleString('vi-VN')} phim` : '33.800+ phim'} • Tự ghép HLS Sạch QC`
                   : movieSource === 'cobephim'
                   ? 'CoBePhim • Song Ngữ & Đa Server KK/VS'
                   : `${
@@ -1135,9 +1139,10 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
           </div>
         </div>
 
-        {/* Hàng 2: Thanh tìm kiếm giãn đều + cụm nút Lọc / Đang xem / Yêu thích / Làm mới thẳng hàng */}
-        <div className="flex items-center gap-1.5 sm:gap-2">
-          <form onSubmit={handleSearchSubmit} className="relative flex-1 min-w-0">
+        {/* Hàng 2: Thanh tìm kiếm rộng thoáng trên màn 800x480 & 1280x720 CarPlay (container query theo rem) */}
+        <div className="movies-toolbar-cq w-full min-w-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+            <form onSubmit={handleSearchSubmit} className="relative flex-1 min-w-[8rem] overflow-hidden">
             <Search
               className={`w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none ${theme.textMuted}`}
             />
@@ -1145,11 +1150,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
               type="search"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
-              placeholder={
-                movieSource === 'k20'
-                  ? 'Tìm phim 4K, phim xưa TVB, phim lẻ K20...'
-                  : 'Tìm tên phim, diễn viên...'
-              }
+              placeholder="Tìm tên phim, diễn viên trên cả 4 kho..."
               className={`w-full h-10 pl-9 pr-8 rounded-xl border text-xs font-bold focus:outline-none ${theme.input}`}
             />
             {(searchInput || searchKeyword) && (
@@ -1177,7 +1178,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
                   const next = !prev;
                   onNotifyToast(
                     next
-                      ? '🔎 Tìm kiếm gộp song song cả 4 kho phim (KKPhim + VSMov + CoBePhim + K20 4K)'
+                      ? '🔎 Tìm kiếm gộp song song cả 4 kho phim (KKPhim + VSMov + CoBePhim + NguonC)'
                       : `🎯 Chỉ tìm riêng trong nguồn ${getSourceLabel(movieSource)}`
                   );
                   return next;
@@ -1191,45 +1192,48 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
               }`}
             >
               <span>🔎</span>
-              <span className="hidden sm:inline">{searchAllSources ? '4 nguồn' : '1 nguồn'}</span>
+              <span className="movies-btn-short">{searchAllSources ? '4' : '1'}</span>
+              <span className="movies-btn-label">{searchAllSources ? '4 nguồn' : '1 nguồn'}</span>
             </button>
 
-            {/* Bộ lọc nâng cao (ẩn trên K20 vì K20 dùng tab chuyên mục riêng) */}
-            {movieSource !== 'k20' && (
-              <button
-                type="button"
-                onClick={() => {
-                  setLibraryMode('browse');
-                  setShowFilters((v) => !v);
-                }}
-                className={`h-10 px-2.5 sm:px-3 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 active:scale-95 transition shrink-0 ${
-                  showFilters || activeFiltersCount > 0
-                    ? 'bg-violet-600 border-violet-500 text-white shadow'
-                    : theme.iconBtn
-                }`}
-              >
-                <SlidersHorizontal className="w-4 h-4 shrink-0" />
-                <span className="hidden sm:inline">Lọc</span>
-                {activeFiltersCount > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-white text-violet-700 text-[0.65rem] font-black leading-none">
-                    {activeFiltersCount}
-                  </span>
-                )}
-              </button>
-            )}
+            {/* Bộ lọc nâng cao cho cả 4 nguồn phim */}
+            <button
+              type="button"
+              onClick={() => {
+                setLibraryMode('browse');
+                setShowFilters((v) => !v);
+              }}
+              aria-label="Bộ lọc phim"
+              title="Bộ lọc Thể loại, Quốc gia, Năm"
+              className={`h-10 px-2.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 active:scale-95 transition shrink-0 ${
+                showFilters || activeFiltersCount > 0
+                  ? 'bg-violet-600 border-violet-500 text-white shadow'
+                  : theme.iconBtn
+              }`}
+            >
+              <SlidersHorizontal className="w-4 h-4 shrink-0" />
+              <span className="movies-btn-label">Lọc</span>
+              {activeFiltersCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-white text-violet-700 text-[0.65rem] font-black leading-none">
+                  {activeFiltersCount}
+                </span>
+              )}
+            </button>
 
             {/* Đang xem (History) */}
             <button
               type="button"
               onClick={() => setLibraryMode((m) => (m === 'history' ? 'browse' : 'history'))}
-              className={`h-10 px-2.5 sm:px-3 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 active:scale-95 transition shrink-0 ${
+              aria-label="Lịch sử phim đang xem"
+              title="Lịch sử phim đang xem"
+              className={`h-10 px-2.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 active:scale-95 transition shrink-0 ${
                 libraryMode === 'history'
                   ? 'bg-emerald-600 border-emerald-500 text-white shadow'
                   : theme.iconBtn
               }`}
             >
               <Clock className="w-4 h-4 shrink-0" />
-              <span className="hidden md:inline">Đang xem</span>
+              <span className="movies-btn-label">Đang xem</span>
               {history.length > 0 && <span className="tabular-nums">({history.length})</span>}
             </button>
 
@@ -1237,14 +1241,16 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
             <button
               type="button"
               onClick={() => setLibraryMode((m) => (m === 'favorites' ? 'browse' : 'favorites'))}
-              className={`h-10 px-2.5 sm:px-3 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 active:scale-95 transition shrink-0 ${
+              aria-label="Phim yêu thích"
+              title="Danh sách phim yêu thích"
+              className={`h-10 px-2.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 active:scale-95 transition shrink-0 ${
                 libraryMode === 'favorites'
                   ? 'bg-rose-600 border-rose-500 text-white shadow'
                   : theme.iconBtn
               }`}
             >
               <Heart className={`w-4 h-4 shrink-0 ${libraryMode === 'favorites' ? 'fill-white' : ''}`} />
-              <span className="hidden md:inline">Yêu thích</span>
+              <span className="movies-btn-label">Yêu thích</span>
               {favorites.length > 0 && <span className="tabular-nums">({favorites.length})</span>}
             </button>
 
@@ -1260,6 +1266,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
             >
               <RefreshCw className={`w-4 h-4 ${isLoadingList ? 'animate-spin' : ''}`} />
             </button>
+          </div>
           </div>
         </div>
       </div>
@@ -1291,7 +1298,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
                     ? 'bg-rose-600 text-white border-rose-500 shadow'
                     : movieSource === 'cobephim'
                     ? 'bg-fuchsia-600 text-white border-fuchsia-500 shadow'
-                    : movieSource === 'k20'
+                    : movieSource === 'nguonc'
                     ? 'bg-amber-500 text-slate-950 border-amber-400 shadow'
                     : 'bg-violet-600 text-white border-violet-500 shadow'
                   : theme.chipIdle
@@ -1305,7 +1312,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
       </div>
 
       {/* 3. BẢNG BỘ LỌC NÂNG CAO (Tự thích nghi theo từng nguồn phim) */}
-      {showFilters && libraryMode === 'browse' && movieSource !== 'k20' && (
+      {showFilters && libraryMode === 'browse' && (
         <div
           className={`shrink-0 rounded-2xl border p-3 grid gap-2 animate-ios-sheet-in ${
             movieSource === 'kkphim'

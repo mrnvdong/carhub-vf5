@@ -149,7 +149,7 @@ export async function onRequestGet(context: any) {
       error: 'Could not fetch search results',
     }),
     {
-      status: 502,
+      status: 500,
       headers: CORS_HEADERS,
     }
   );

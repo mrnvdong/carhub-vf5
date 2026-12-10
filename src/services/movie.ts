@@ -45,17 +45,20 @@ export const COBEPHIM_TABS: MovieTabOption[] = [
   { id: 'dien-anh', label: 'Điện ảnh mới', icon: '🎟️' },
 ];
 
-export const K20_TABS: MovieTabOption[] = [
-  { id: 'moi-cap-nhat', label: 'Phim 4K', icon: '💎' },
-  { id: 'phim-xua', label: 'CLB Phim Xưa', icon: '📼' },
-  { id: 'phim-le', label: 'Phim lẻ K20', icon: '🎬' },
-  { id: 'phim-bo', label: 'Phim bộ K20', icon: '📺' },
+export const NGUONC_TABS: MovieTabOption[] = [
+  { id: 'moi-cap-nhat', label: 'Mới cập nhật', icon: '🔥' },
+  { id: 'phim-le', label: 'Phim lẻ', icon: '🎬' },
+  { id: 'phim-bo', label: 'Phim bộ', icon: '📺' },
+  { id: 'hoat-hinh', label: 'Hoạt hình', icon: '🎨' },
+  { id: 'tv-shows', label: 'TV Shows', icon: '🌟' },
 ];
+
+export const K20_TABS = NGUONC_TABS;
 
 export function getMovieTabsForSource(source: MovieSource): MovieTabOption[] {
   if (source === 'vsmov') return VSMOV_TABS;
   if (source === 'cobephim') return COBEPHIM_TABS;
-  if (source === 'k20') return K20_TABS;
+  if (source === 'nguonc' || source === 'k20') return NGUONC_TABS;
   return KKPHIM_TABS;
 }
 

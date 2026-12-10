@@ -13,7 +13,7 @@ import {
   readJsonBodyLimited,
 } from '../_lib/security';
 
-const VALID_MOVIE_SOURCES = new Set(['kkphim', 'vsmov', 'cobephim', 'k20']);
+const VALID_MOVIE_SOURCES = new Set(['kkphim', 'vsmov', 'cobephim', 'nguonc', 'k20']);
 const STANDARD_CMD_ACTIONS = new Set([
   'playTrack',
   'queueTrack',

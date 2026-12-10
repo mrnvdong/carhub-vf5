@@ -36,13 +36,17 @@ async function fetchOverpassNearby(
   let defaultLabel = 'Địa điểm';
 
   if (mode === 'ev') {
-    radius = 12000;
+    radius = 15000;
     filter = `nwr(around:${radius},${lat.toFixed(4)},${lon.toFixed(4)})["amenity"="charging_station"];`;
     defaultLabel = 'Trạm sạc xe điện';
   } else if (mode === 'parking') {
     radius = 4500;
     filter = `nwr(around:${radius},${lat.toFixed(4)},${lon.toFixed(4)})["amenity"="parking"];`;
     defaultLabel = 'Bãi đỗ xe ô tô';
+  } else if (mode === 'gas' || mode === 'fuel') {
+    radius = 5000;
+    filter = `nwr(around:${radius},${lat.toFixed(4)},${lon.toFixed(4)})["amenity"="fuel"];`;
+    defaultLabel = 'Cây xăng';
   } else if (mode === 'cafe') {
     radius = 3000;
     filter = `nwr(around:${radius},${lat.toFixed(4)},${lon.toFixed(4)})["amenity"="cafe"]["name"];`;
@@ -272,7 +276,7 @@ export async function onRequestGet(context: any) {
 
   const cache = (caches as any).default;
   const cacheKey = new Request(
-    `https://carhub-places.internal/v3?m=${encodeURIComponent(mode)}&q=${encodeURIComponent(
+    `https://carhub-places.internal/v5?m=${encodeURIComponent(mode)}&q=${encodeURIComponent(
       q.toLowerCase()
     )}&lat=${validLat.toFixed(2)}&lon=${validLon.toFixed(2)}`
   );
@@ -294,12 +298,16 @@ export async function onRequestGet(context: any) {
   if (mode) {
     tasks.push(fetchOverpassNearby(mode, validLat, validLon));
     if (mode === 'ev') {
+      tasks.push(fetchPhoton('Trạm sạc VinFast', validLat, validLon));
       tasks.push(fetchPhoton('VinFast', validLat, validLon));
       tasks.push(fetchNominatim('Trạm sạc VinFast', validLat, validLon, false));
     } else if (mode === 'parking') {
       tasks.push(fetchPhoton('Bãi đỗ xe', validLat, validLon));
       tasks.push(fetchPhoton('Parking', validLat, validLon));
       tasks.push(fetchNominatim('Bãi đỗ xe', validLat, validLon, true));
+    } else if (mode === 'gas' || mode === 'fuel') {
+      tasks.push(fetchPhoton('Petrolimex', validLat, validLon));
+      tasks.push(fetchPhoton('Trạm xăng', validLat, validLon));
     } else if (mode === 'cafe') {
       tasks.push(fetchPhoton('Cafe', validLat, validLon));
       tasks.push(fetchPhoton('Highlands Coffee', validLat, validLon));
@@ -315,15 +323,36 @@ export async function onRequestGet(context: any) {
   }
 
   const batches = await Promise.all(tasks);
-  const merged = batches.flat();
+  let merged = batches.flat();
+
+  if (mode === 'ev' && merged.length > 0) {
+    // Chỉ giữ điểm thực sự là Trạm sạc / VinFast / V-Green; loại bỏ văn phòng/công ty và loại điểm quá xa (> 35km) khi đã có điểm gần
+    const evRelevanceRe = /(trạm sạc|charging|vinfast|v-green|vinhomes|vincom|vinbus|trụ sạc|sạc điện)/i;
+    const nonStationRe = /\b(văn phòng|office|tuyển dụng|cổ phần|nhà máy|trụ sở)\b/i;
+    const filtered = merged.filter((it) => {
+      const text = `${it.name} ${it.subtitle}`;
+      return evRelevanceRe.test(text) && !nonStationRe.test(text);
+    });
+    if (filtered.length > 0) merged = filtered;
+    const hasLocal = merged.some((it) => it.distanceKm <= 25);
+    if (hasLocal) {
+      merged = merged.filter((it) => it.distanceKm <= 35);
+    }
+  }
 
   const seen = new Set<string>();
   const deduped: PlaceCandidate[] = [];
 
-  // Ưu tiên điểm VinFast/V-Green cho chế độ sạc EV, khoảng cách gần cho các mode khác, và score cho tìm tự do
+  const evEffectiveDist = (c: PlaceCandidate): number => {
+    const label = `${c.name} ${c.subtitle}`;
+    const isExplicitCharger = /trạm sạc|v-?green|charging|trụ sạc|sạc điện/i.test(label);
+    return c.distanceKm - (isExplicitCharger ? 0.35 : 0);
+  };
+
+  // Xếp hạng chuẩn khoảng cách thực tế cho trạm sạc EV (trạm gần nhất LUÔN đứng số 1!), khoảng cách gần cho các mode POI khác, và score cho tìm tự do
   merged.sort((a, b) =>
     mode === 'ev'
-      ? b.score - a.score || a.distanceKm - b.distanceKm
+      ? evEffectiveDist(a) - evEffectiveDist(b) || a.distanceKm - b.distanceKm
       : mode
       ? a.distanceKm - b.distanceKm
       : b.score - a.score || a.distanceKm - b.distanceKm

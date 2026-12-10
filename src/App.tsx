@@ -1428,6 +1428,106 @@ export const App: React.FC = () => {
         return true;
       }
 
+      if (intent.type === 'find_poi') {
+        setRailSection('cockpit');
+        const c = getLastCoords();
+        fetch(`/api/places?mode=${encodeURIComponent(intent.mode)}&lat=${c.lat.toFixed(4)}&lon=${c.lon.toFixed(4)}`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => {
+            const first = Array.isArray(d?.items) ? d.items[0] : null;
+            if (first) {
+              setIncomingNavTarget({
+                id: `voice-poi-${Date.now()}`,
+                name: first.name || intent.label,
+                subtitle: first.subtitle || '',
+                lat: first.lat,
+                lon: first.lon,
+                sentAt: new Date().toISOString(),
+              });
+            } else {
+              notifyApp(`📍 Không tìm thấy ${intent.label.toLowerCase()} quanh vị trí hiện tại.`);
+            }
+          })
+          .catch(() => {
+            notifyApp(`⚠️ Mất kết nối mạng khi tìm ${intent.label.toLowerCase()}.`);
+          });
+        return true;
+      }
+
+      if (intent.type === 'media_control') {
+        if (intent.action === 'pause') {
+          setRemoteUiCommand({ id: `vc-${Date.now()}`, action: 'pauseMedia' });
+          notifyApp('⏸️ Đã tạm dừng phát');
+        } else if (intent.action === 'play') {
+          setRemoteUiCommand({ id: `vc-${Date.now()}`, action: 'playMedia' });
+          notifyApp('▶️ Tiếp tục phát');
+        } else if (intent.action === 'next') {
+          handleNextRef.current();
+          notifyApp('⏭️ Đã chuyển sang bài tiếp theo');
+        } else if (intent.action === 'prev') {
+          handlePrevRef.current();
+          notifyApp('⏮️ Đã quay lại bài trước');
+        } else if (intent.action === 'mix') {
+          handleStartAutoMix();
+          notifyApp('📻 Đang bật Đài phát tự động Auto-Mix...');
+        } else if (intent.action === 'shuffle') {
+          setIsShuffle((prev) => {
+            const next = !prev;
+            notifyApp(next ? '🔀 Đã bật Phát ngẫu nhiên' : '➡️ Đã tắt Phát ngẫu nhiên');
+            return next;
+          });
+        } else if (intent.action === 'favorite') {
+          toggleFavoriteCurrentRef.current();
+          notifyApp('❤️ Đã cập nhật Yêu thích cho bài hiện tại');
+        }
+        return true;
+      }
+
+      if (intent.type === 'switch_screen') {
+        setRailSection(intent.screen);
+        return true;
+      }
+
+      if (intent.type === 'set_view_mode') {
+        handleViewModeChange(intent.mode);
+        notifyApp(
+          intent.mode === 'classic'
+            ? '🎬 Đã chuyển sang chế độ Xem Video'
+            : '🎵 Đã chuyển sang chế độ Chỉ nghe nhạc'
+        );
+        return true;
+      }
+
+      if (intent.type === 'adjust_scale') {
+        const order: UiScale[] = ['compact', 'normal', 'large', 'xlarge', 'carplay'];
+        setUiScale((prev) => {
+          const idx = order.indexOf(prev);
+          const cur = idx >= 0 ? idx : 3;
+          const nextIdx =
+            intent.dir === 'up' ? Math.min(order.length - 1, cur + 1) : Math.max(0, cur - 1);
+          const next = order[nextIdx];
+          const pctMap: Record<UiScale, string> = {
+            compact: '92%',
+            normal: '108%',
+            large: '124%',
+            xlarge: '140% To VF5',
+            carplay: '158% Siêu Đại 8"',
+          };
+          notifyApp(`🔍 Cỡ chữ giao diện: ${pctMap[next]}`);
+          return next;
+        });
+        return true;
+      }
+
+      if (intent.type === 'open_tools') {
+        setRemoteUiCommand({
+          id: `vc-tools-${Date.now()}`,
+          action: 'openTools',
+          payload: { tab: intent.tab },
+        });
+        return true;
+      }
+
       if (intent.type === 'navigate_place') {
         setRailSection('cockpit');
         const c = getLastCoords();
@@ -1490,7 +1590,7 @@ export const App: React.FC = () => {
 
       return false;
     },
-    [savedPlaces, notifyApp]
+    [savedPlaces, notifyApp, handleStartAutoMix, handleViewModeChange]
   );
 
   // Chế độ Co-Pilot Hàng Ghế Sau (Lazy-loaded: chỉ tải JS này trên điện thoại hành khách quét QR ?copilot=CODE!)

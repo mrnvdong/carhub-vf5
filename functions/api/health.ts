@@ -36,7 +36,7 @@ export async function onRequestGet(context: any) {
   const { env } = context;
 
   const cache = (caches as any).default;
-  const cacheKey = new Request('https://carhub-health.internal/v2');
+  const cacheKey = new Request('https://carhub-health.internal/v3');
   if (cache) {
     try {
       const hit = await cache.match(cacheKey);
@@ -58,8 +58,8 @@ export async function onRequestGet(context: any) {
     pingUpstream('note8-relay', 'https://music.nvdong.site/api/health'),
     pingUpstream('kkphim', 'https://phimapi.com/danh-sach/phim-moi-cap-nhat-v3?page=1'),
     pingUpstream('vsmov', 'https://vsmov.com/api/danh-sach/phim-moi-cap-nhat?page=1'),
-    pingUpstream('cobephim', 'https://egluy2hhb21vaw5ndw9pbmhl.darkbytes.xyz/api/v1/movies/hot'),
-    pingUpstream('k20', 'https://sc.k-20.xyz/manifest.json'),
+    pingUpstream('cobephim', 'https://cobephim.rest/'),
+    pingUpstream('nguonc', 'https://phim.nguonc.com/api/films/phim-moi-cap-nhat?page=1'),
     pingUpstream('baomoi', 'https://baomoi.com/'),
   ]);
 

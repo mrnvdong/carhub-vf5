@@ -1,23 +1,29 @@
 # HANDOFF — CarHub VF5 (`car.nvdong.site` / `carhub-vf5.pages.dev`)
 
 ## 1. Trạng thái hiện tại
-- **Cập nhật:** 2026-12-10 · **Trạng thái:** Vận hành ổn định tại **`https://car.nvdong.site`** và **`https://carhub-vf5.pages.dev`** (Cloudflare Pages + KV `CARHUB_KV`, Service Worker `carhub-vf5-shell-v6`).
-- **Đã gỡ hoàn toàn SoundCloud:** Xóa `functions/api/soundcloud.ts`, toàn bộ hàm/nút/nhãn SoundCloud trên Frontend, Remote QR & Cloud Sync, đồng thời tự lọc sạch các bài `sc_*` cũ trong `localStorage` / KV để không bao giờ lỗi phát.
-- **Tối ưu đặc chủng cho màn VF5 8" & Apple CarPlay iOS (`APTV` / `asCar` WKWebView):**
-  - **Chống lag triệt để (0% GPU Blur + Turbo 60fps):** Gỡ bỏ toàn bộ `backdrop-blur-*` trong `theme.ts`, `CarCockpitMap.tsx`, `CarSearchModal.tsx`, `VideoPlayer.tsx` (`blurCount = 0`), tắt nền động tốn GPU, giới hạn DPR WebGL MapLibre `1.35x` + ẩn khối nhà `fill-extrusion` 3D ở chế độ Turbo, hoãn mount WebGL `130ms`, hạ tần số `onTimeUpdate` về `1 Hz` khi không hiện lời đồng bộ, và tách gói `React.lazy` giúp JS khởi động giảm từ **`610 KB` xuống `443 KB`** (kèm nạp ngầm hộp Tìm kiếm sau `1.2s`).
-  - **Chống chữ/nút bị nhỏ trên VF5 8":** Nâng hệ thống tỉ lệ lên **5 mức** (`92%` → `108%` → `124%` → **`140% To VF5`** mặc định trên iOS CarPlay → **`158% Siêu Đại 8"`**), tự bù `font-size` gốc tới `26.2px` khi WebView CarPlay giả lập khung desktop `1280×720`, chuyển chữ `px` cứng sang `rem`, tích hợp nút **`A+` phóng to 1 chạm** ngay trên Cockpit và **Thanh HUD Gọn 1 dòng** tự động mở thêm ~35% chiều cao cho khung Nhạc / Lời Karaoke / Video.
-  - **Tính năng thực chiến mới:** Tự lưu & phát tiếp vị trí nghe dở (**Auto-Resume Mix >= 8 phút**) cho nhạc nonstop/podcast dài; vá triệt để race condition `error` rỗng trên `<audio>` khi chuyển nguồn và nối tiếp đúng giây khi bấm `Nhạc ↔ Video` ngay trong Cockpit.
+- **Cập nhật:** 2026-12-10 · **Trạng thái:** Vận hành ổn định 100% tại **`https://car.nvdong.site`** và **`https://carhub-vf5.pages.dev`** (Cloudflare Pages + KV `CARHUB_KV`, Service Worker `carhub-vf5-shell-v8`, `/api/health` đạt **6/6 nguồn XANH 100%**).
+- **Tổng rà soát & Vá dứt điểm các lỗi logic / nguồn dữ liệu thực tế (v7):**
+  1. **Vá lỗi Cloudflare Custom Domain (`car.nvdong.site`) nuốt JSON lỗi `HTTP 502`/`504`:** Chuyển toàn bộ mã lỗi catch JSON ở `functions/api/*.ts` từ `502`/`504` sang `500` để Cloudflare không ghi đè nội dung thành chuỗi thô `"error code: 502"`.
+  2. **Rạp Phim 4 nguồn sống 100% + Chống Popup Quảng cáo:**
+     - Cập nhật tên miền **CoBePhim** từ `cobephim.club` (bị redirect 301 mất đường dẫn sâu) sang **`https://cobephim.rest`**, khôi phục hoàn toàn trang chi tiết phim, danh sách tập & tách luồng `.m3u8`.
+     - Thay thế nguồn **K20** (`sc.k-20.xyz` đã chết hầm `530`) bằng **`NguonC` (`https://phim.nguonc.com/api`, 33.800+ phim)** kèm cơ chế **tự động dò & ghép luồng Direct HLS Sạch QC từ KKPhim/VSMov** ngay trên trang chi tiết + tự cứu hộ các phim `k20` cũ đã lưu trong Lịch sử/Yêu thích + hỗ trợ Tìm gộp 4 nguồn trên cả Màn Xe lẫn điện thoại QR Co-Pilot.
+     - Bọc `sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"` cho `<iframe>` Embed (chặn tuyệt đối quảng cáo popup/chuyển trang) và đưa lớp **Khóa hình an toàn `> 15 km/h`** phủ lên cả chế độ Embed lẫn HLS.
+  3. **Báo Audio (`functions/api/news.ts` + `useNewsAudio.ts`) rảnh tay thực chiến:**
+     - Chuyên mục **`🎙️ Bản tin Audio`** tự lọc song song các bài tin **mới nhất trong ngày** có đủ 4 giọng đọc AI `.m4a` (thay vì trang `/audio.epi` cũ ngừng cập nhật của Báo Mới), tự bồi nội dung bài gốc cho tin `-a<id>.epi`, và hỗ trợ cả `GET` lẫn `POST` cho `/api/news?action=tts`.
+     - Vá lỗi báo đỏ giả khi `src` rỗng trên `<audio>` và **tự động chuyển sang đọc Giọng AI Server** khi bài mới chưa có file `.m4a` thu sẵn (không bao giờ im tiếng khi đang lái xe).
+  4. **Trạm sạc VinFast/V-Green & POI quanh xe (`functions/api/places.ts`):** Loại bỏ nhiễu từ khóa `"Green"` và văn phòng công ty, xếp hạng **`mode=ev` chuẩn theo khoảng cách gần nhất thực tế** (`3.7 km` luôn đứng trước `5.5 km`), bổ sung `mode=gas` (Cây xăng gần nhất).
+  5. **TV Live & VOV Giao thông (`functions/api/tv.ts`):** Tự chuẩn hóa link Wowza `chunklist_w<id>.m3u8` sang `/playlist.m3u8` để VOV Giao thông Hà Nội / TP.HCM không bao giờ chết link khi Wowza xoay phiên.
+  6. **Trợ lý Giọng nói Tiếng Việt v2 (`voiceCommands.ts` + `App.tsx`):** Mở rộng lên **16 nhóm lệnh rảnh tay** (Tạm dừng, Phát tiếp, Bài tiếp theo, Bài trước, Đài Auto-Mix, Ngẫu nhiên, Yêu thích, Tìm trạm sạc / bãi đỗ xe / cây xăng / cà phê / TTTM, Phóng to / Thu nhỏ cỡ chữ, Chuyển Nhạc ↔ Video, Mở QR / EQ / Pin VF5 / HUD / Phim / VOV / Báo / Sáng-Tối).
+  7. **Tối ưu CarPlay iOS & Màn VF5 8":** 0% `backdrop-filter` toàn cục khi bật Turbo (`html[data-turbo='1']`), 5 mức tỉ lệ chữ (`92% → 158%`), tách gói `React.lazy`, Auto-Resume Mix `>= 8 phút`, 100% YouTube qua Note 8 HomeServer (`https://music.nvdong.site`, 0% SoundCloud, 0% iframe YouTube).
 
-## 2. Đã hoàn thành & File chính
-- **Xóa SoundCloud & làm sạch dữ liệu:** [functions/api/remote.ts](functions/api/remote.ts), [functions/api/sync.ts](functions/api/sync.ts), [src/services/api.ts](src/services/api.ts), [src/types/index.ts](src/types/index.ts), [src/App.tsx](src/App.tsx).
-- **Zero-Blur Theme, Turbo CarPlay & Tách gói JS:** [src/utils/theme.ts](src/utils/theme.ts), [src/index.css](src/index.css), [vite.config.ts](vite.config.ts), [src/components/CarCockpitMap.tsx](src/components/CarCockpitMap.tsx).
-- **HUD 1 dòng VF5 8", Nút `A+` 5 mức & Auto-Resume Mix:** [src/components/CockpitView.tsx](src/components/CockpitView.tsx), [src/components/VideoPlayer.tsx](src/components/VideoPlayer.tsx), [src/components/CarSearchModal.tsx](src/components/CarSearchModal.tsx), [src/components/CoPilotRemoteView.tsx](src/components/CoPilotRemoteView.tsx).
+## 2. File chính
+- **Backend Functions:** [functions/_lib/movieSources.ts](functions/_lib/movieSources.ts), [functions/api/movie.ts](functions/api/movie.ts), [functions/api/news.ts](functions/api/news.ts), [functions/api/places.ts](functions/api/places.ts), [functions/api/tv.ts](functions/api/tv.ts), [functions/api/health.ts](functions/api/health.ts), [functions/api/remote.ts](functions/api/remote.ts), [functions/api/sync.ts](functions/api/sync.ts).
+- **Frontend & Voice/UX:** [src/services/voiceCommands.ts](src/services/voiceCommands.ts), [src/App.tsx](src/App.tsx), [src/components/VideoPlayer.tsx](src/components/VideoPlayer.tsx), [src/components/MoviesView.tsx](src/components/MoviesView.tsx), [src/components/MoviePlayerStage.tsx](src/components/MoviePlayerStage.tsx), [src/hooks/useNewsAudio.ts](src/hooks/useNewsAudio.ts), [src/components/CoPilotRemoteView.tsx](src/components/CoPilotRemoteView.tsx), [src/index.css](src/index.css).
 
 ## 3. Quyết định đã chốt & Không làm ngược lại
-- **100% YouTube qua Note 8 HomeServer (`https://music.nvdong.site`, 0% iframe, 0% SoundCloud):** Nghe nhạc dùng Direct AAC Range 206 + cache UFS 2 GB; Video dùng Adaptive HLS `240p → 4K`; hỗ trợ trọn bộ EQ 5 băng tần loa VF5.
-- **Không dùng lại `backdrop-blur` tràn lan đè lên canvas WebGL MapLibre** để bảo vệ tốc độ khung hình trên iPhone khi vừa render WebGL vừa mã hóa H.264 chiếu lên CarPlay.
-- **Không gọi `audio.removeAttribute('src') + audio.load()` ngay trước khi gán `audio.src` mới** (tránh sự kiện `error` bất đồng bộ làm nhảy nhầm sang luồng dự phòng).
-- **Bảo mật:** Không commit `node_modules/`, `dist/`, `.wrangler/`, khóa hay dữ liệu nhạy cảm.
+- **Không trả `status: 502` / `504` cho JSON lỗi từ Cloudflare Pages Functions** (tránh bị Custom Domain `car.nvdong.site` ghi đè thành `"error code: 502"`).
+- **100% YouTube qua Note 8 HomeServer (`https://music.nvdong.site`), 0% SoundCloud, 0% `backdrop-blur` khi chạy Turbo CarPlay.**
+- **Không gọi `audio.removeAttribute('src') + audio.load()` gây sự kiện `error` giả**; luôn bọc `sandbox` chống popup cho `<iframe>` phim bên thứ ba.
 
 ## 4. Lệnh build, kiểm thử & deploy nhanh
 ```bash

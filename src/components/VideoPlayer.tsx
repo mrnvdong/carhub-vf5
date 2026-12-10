@@ -2003,6 +2003,29 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           cockpitNavControlsRef.current?.[mapAction]?.();
         }, isCockpitView ? 0 : 120);
       }
+    } else if (action === 'pauseMedia') {
+      if (isTvSessionActive) {
+        lastManualPauseAtRef.current = Date.now();
+        tvController.videoRef.current?.pause();
+      } else if (newsController.isPlaying || newsController.isTtsSpeaking) {
+        newsController.pauseNews();
+      } else {
+        handlePauseExplicit();
+      }
+    } else if (action === 'playMedia') {
+      if (isTvSessionActive && tvController.videoRef.current) {
+        pauseAllMusicForTv();
+        tvController.videoRef.current.play().catch(() => {});
+      } else if (isNewsView || cockpitNewsMode) {
+        if (!newsController.isPlaying && !newsController.isTtsSpeaking) {
+          newsController.togglePlay();
+        }
+      } else {
+        handlePlayExplicit();
+      }
+    } else if (action === 'openTools') {
+      const targetTab = (payload?.tab || 'ev') as Vf5ToolsTab;
+      handleOpenVf5Tools(targetTab);
     } else if (action === 'scrollPage') {
       const deltaY = payload?.dir === 'up' ? -280 : 280;
       const scrollables = Array.from(
@@ -3250,7 +3273,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   )}
 
                   {(isLoading || isBuffering) && (
-                    <div className="absolute inset-0 bg-black/45 backdrop-blur-xs flex items-center justify-center pointer-events-none">
+                    <div className="absolute inset-0 bg-black/55 flex items-center justify-center pointer-events-none">
                       <Loader2 className="w-10 h-10 text-white animate-spin" />
                     </div>
                   )}
@@ -3404,7 +3427,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   </div>
                 )}
                 {(showVideoInViewport || showVideoInCockpit) && (isLoading || isBuffering) && (
-                  <div className="absolute inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center pointer-events-none">
+                  <div className="absolute inset-0 bg-black/60 flex items-center justify-center pointer-events-none">
                     <Loader2 className="w-10 h-10 text-white animate-spin" />
                   </div>
                 )}
@@ -3470,7 +3493,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       fsCornerExpanded || showCinemaBar
                         ? 'min-h-[38px] px-3 rounded-full gap-1.5'
                         : 'w-9 h-9 rounded-full justify-center'
-                    } bg-black/65 hover:bg-black/85 backdrop-blur-md border border-white/25 text-white text-xs font-extrabold flex items-center shadow-xl active:scale-95 transition-all`}
+                    } bg-black/80 hover:bg-black/90 border border-white/25 text-white text-xs font-extrabold flex items-center shadow-xl active:scale-95 transition-all`}
                   >
                     <SlidersHorizontal className="w-4 h-4 shrink-0" />
                     {(fsCornerExpanded || showCinemaBar) && (
@@ -3484,9 +3507,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     title="Thoát toàn màn hình (Esc)"
                     className={`${
                       fsCornerExpanded || showCinemaBar
-                        ? 'min-h-[38px] px-3.5 rounded-full gap-1.5 bg-rose-600/90 hover:bg-rose-500 border-rose-300/40'
-                        : 'w-9 h-9 rounded-full justify-center bg-black/65 hover:bg-rose-600 border-white/25'
-                    } backdrop-blur-md border text-white text-xs font-extrabold flex items-center shadow-xl active:scale-95 transition-all`}
+                        ? 'min-h-[38px] px-3.5 rounded-full gap-1.5 bg-rose-600/95 hover:bg-rose-500 border-rose-300/40'
+                        : 'w-9 h-9 rounded-full justify-center bg-black/80 hover:bg-rose-600 border-white/25'
+                    } border text-white text-xs font-extrabold flex items-center shadow-xl active:scale-95 transition-all`}
                   >
                     <Minimize2 className="w-4 h-4 shrink-0" />
                     {(fsCornerExpanded || showCinemaBar) && <span>Thoát</span>}

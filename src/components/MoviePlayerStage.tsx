@@ -778,13 +778,39 @@ export const MoviePlayerStage: React.FC<MoviePlayerStageProps> = ({
         isFullscreen ? 'h-screen rounded-none' : 'aspect-video rounded-2xl sm:rounded-3xl'
       }`}
     >
-      {/* TRÌNH PHÁT EMBED (chỉ dùng URL HTTP/HTTPS hợp lệ, tuyệt đối không gán cobephim-ep://!) */}
+      {/* KHÓA HÌNH AN TOÀN KHI XE ĐANG CHẠY > 15 KM/H (Bao phủ cả HLS lẫn Embed Iframe!) */}
+      {isDrivingBlocked && (
+        <div className="absolute inset-0 z-40 bg-slate-950/96 flex flex-col items-center justify-center gap-3 p-5 text-center">
+          <ShieldCheck className="w-11 h-11 text-emerald-400" />
+          <div className="space-y-1 max-w-md">
+            <p className="text-sm sm:text-base font-black text-white">
+              🛡️ An toàn lái xe • Xe đang chạy {currentSpeedKmh} km/h
+            </p>
+            <p className="text-xs font-semibold text-slate-300">
+              Hình ảnh tạm ẩn để bảo vệ tài xế — âm thanh phim vẫn phát bình thường.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setPassengerUnlocked(true);
+            }}
+            className="min-h-[2.6rem] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black active:scale-95 transition shadow-lg"
+          >
+            Tôi là hành khách • Mở lại hình ảnh
+          </button>
+        </div>
+      )}
+
+      {/* TRÌNH PHÁT EMBED (chỉ dùng URL HTTP/HTTPS hợp lệ + sandbox chống tuyệt đối quảng cáo popup!) */}
       {playerMode === 'embed' && safeEmbedUrl ? (
         <div className="absolute inset-0 w-full h-full">
           <iframe
             key={safeEmbedUrl}
             src={safeEmbedUrl}
             title={`${movieTitle} - ${episode.name}`}
+            sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"
             allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
             allowFullScreen
             referrerPolicy="origin"
@@ -794,7 +820,7 @@ export const MoviePlayerStage: React.FC<MoviePlayerStageProps> = ({
             <button
               type="button"
               onClick={() => setPlayerMode('clean')}
-              className="absolute top-2.5 right-2.5 z-20 min-h-[2.1rem] px-3 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white border border-emerald-300/60 text-xs font-extrabold flex items-center gap-1.5 backdrop-blur-md shadow-xl active:scale-95 transition"
+              className="absolute top-2.5 right-2.5 z-20 min-h-[2.1rem] px-3 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white border border-emerald-300/60 text-xs font-extrabold flex items-center gap-1.5 shadow-xl active:scale-95 transition"
             >
               <ShieldCheck className="w-4 h-4 shrink-0" />
               <span>Quay lại HLS Sạch QC</span>
@@ -902,7 +928,7 @@ export const MoviePlayerStage: React.FC<MoviePlayerStageProps> = ({
                 seekFlash === 'back' ? 'left-0 pl-8 justify-start' : 'right-0 pr-8 justify-end'
               } w-1/2 flex items-center pointer-events-none z-20`}
             >
-              <div className="px-4 py-2.5 rounded-full bg-black/75 border border-white/25 text-white text-sm font-black flex items-center gap-1.5 backdrop-blur-md">
+              <div className="px-4 py-2.5 rounded-full bg-black/85 border border-white/25 text-white text-sm font-black flex items-center gap-1.5">
                 {seekFlash === 'back' ? (
                   <>
                     <RotateCcw className="w-5 h-5" />
@@ -915,31 +941,6 @@ export const MoviePlayerStage: React.FC<MoviePlayerStageProps> = ({
                   </>
                 )}
               </div>
-            </div>
-          )}
-
-          {/* Vòng xoay đang tải / lỗi */}
-          {isDrivingBlocked && (
-            <div className="absolute inset-0 z-40 bg-slate-950/95 backdrop-blur-xl flex flex-col items-center justify-center gap-3 p-5 text-center">
-              <ShieldCheck className="w-11 h-11 text-emerald-400" />
-              <div className="space-y-1 max-w-md">
-                <p className="text-sm sm:text-base font-black text-white">
-                  🛡️ An toàn lái xe • Xe đang chạy {currentSpeedKmh} km/h
-                </p>
-                <p className="text-xs font-semibold text-slate-300">
-                  Hình ảnh tạm ẩn để bảo vệ tài xế — âm thanh phim vẫn phát bình thường.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setPassengerUnlocked(true);
-                }}
-                className="min-h-[2.6rem] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black active:scale-95 transition shadow-lg"
-              >
-                Tôi là hành khách • Mở lại hình ảnh
-              </button>
             </div>
           )}
 
@@ -980,7 +981,7 @@ export const MoviePlayerStage: React.FC<MoviePlayerStageProps> = ({
 
           {/* Bảng đếm ngược tự chuyển tập tiếp theo kiểu Netflix */}
           {nextCountdown !== null && hasNextEpisode && (
-            <div className="absolute bottom-20 right-4 z-30 max-w-[18rem] rounded-2xl bg-slate-950/92 border border-violet-400/50 p-3.5 shadow-2xl backdrop-blur-xl space-y-2.5 text-white">
+            <div className="absolute bottom-20 right-4 z-30 max-w-[18rem] rounded-2xl bg-slate-950/95 border border-violet-400/50 p-3.5 shadow-2xl space-y-2.5 text-white">
               <div className="text-xs font-extrabold text-violet-300">
                 ⏭️ Tự chuyển tập sau {nextCountdown}s
               </div>
@@ -1031,7 +1032,7 @@ export const MoviePlayerStage: React.FC<MoviePlayerStageProps> = ({
 
               <div className="flex items-center gap-1.5 shrink-0">
                 {/* 3 chế độ phát linh hoạt: Sạch QC (Mặc định) / Trực tiếp / Embed */}
-                <div className="inline-flex items-center p-0.5 rounded-full bg-black/65 border border-white/20 backdrop-blur-md">
+                <div className="inline-flex items-center p-0.5 rounded-full bg-black/80 border border-white/20">
                   <button
                     type="button"
                     onClick={() => setPlayerMode('clean')}
@@ -1123,7 +1124,7 @@ export const MoviePlayerStage: React.FC<MoviePlayerStageProps> = ({
                 type="button"
                 onClick={() => seekBy(-10)}
                 aria-label="Tua lùi 10 giây"
-                className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-black/55 hover:bg-black/75 border border-white/25 text-white flex flex-col items-center justify-center backdrop-blur-md active:scale-90 transition"
+                className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-black/75 hover:bg-black/85 border border-white/25 text-white flex flex-col items-center justify-center active:scale-90 transition"
               >
                 <RotateCcw className="w-5 h-5" />
                 <span className="text-[0.6rem] font-black leading-none mt-0.5">-10s</span>
@@ -1146,7 +1147,7 @@ export const MoviePlayerStage: React.FC<MoviePlayerStageProps> = ({
                 type="button"
                 onClick={() => seekBy(10)}
                 aria-label="Tua tới 10 giây"
-                className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-black/55 hover:bg-black/75 border border-white/25 text-white flex flex-col items-center justify-center backdrop-blur-md active:scale-90 transition"
+                className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-black/75 hover:bg-black/85 border border-white/25 text-white flex flex-col items-center justify-center active:scale-90 transition"
               >
                 <RotateCw className="w-5 h-5" />
                 <span className="text-[0.6rem] font-black leading-none mt-0.5">+10s</span>

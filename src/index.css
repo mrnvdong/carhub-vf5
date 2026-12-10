@@ -26,6 +26,12 @@
   }
 }
 
+/* Chế độ Siêu Mượt CarPlay (Turbo): triệt tiêu 100% lớp làm mờ GPU (backdrop-filter) trên toàn bộ màn hình & hộp thoại! */
+html[data-turbo='1'] [class*='backdrop-blur'] {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
 /* Full-bleed safe-area shell for CarPlay (APTV / asCar) & iOS */
 .car-app-shell {
   height: 100vh;
@@ -39,6 +45,28 @@
 /* Container-query stage so 1:1 Artwork and 16:9 Video auto-fit remaining vertical height without clipping controls */
 .media-stage {
   container-type: size;
+}
+
+/* Container query theo rem cho thanh công cụ Rạp Phim (tự thu gọn nhãn chữ khi bật cỡ chữ lớn 140%/158% trên CarPlay 800x480 & 1280x720!) */
+.movies-toolbar-cq {
+  container-type: inline-size;
+}
+
+.movies-btn-label {
+  display: none;
+}
+
+.movies-btn-short {
+  display: inline;
+}
+
+@container (min-width: 52rem) {
+  .movies-btn-label {
+    display: inline;
+  }
+  .movies-btn-short {
+    display: none;
+  }
 }
 
 /* Container queries cho các cột tùy biến bề ngang trong Cockpit HUD (dùng đơn vị rem + cô lập layout/paint chống giật reflow!) */

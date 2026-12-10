@@ -473,8 +473,24 @@ export const CoPilotRemoteView: React.FC<CoPilotRemoteViewProps> = ({
         const res = await searchVideos(q, null);
         setTracks(res.items || []);
       } else if (tab === 'movie') {
-        const res = await fetchMovieList({ source: 'kkphim', type: 'moi-cap-nhat', keyword: q, limit: 20 });
-        setMovies(res.items || []);
+        const srcs = ['kkphim', 'vsmov', 'cobephim', 'nguonc'] as const;
+        const settled = await Promise.allSettled(
+          srcs.map((s) => fetchMovieList({ source: s, type: 'moi-cap-nhat', keyword: q, limit: 10 }))
+        );
+        const merged: MovieItem[] = [];
+        const seen = new Set<string>();
+        for (let i = 0; i < settled.length; i++) {
+          const r = settled[i];
+          if (r.status !== 'fulfilled' || !Array.isArray(r.value?.items)) continue;
+          for (const it of r.value.items) {
+            const src = it.source || srcs[i];
+            const k = `${src}:${it.slug}`;
+            if (seen.has(k)) continue;
+            seen.add(k);
+            merged.push({ ...it, source: src });
+          }
+        }
+        setMovies(merged);
       } else if (tab === 'nav') {
         const r = await fetchWithTimeout(`/api/places?q=${encodeURIComponent(q)}`, {}, 7000);
         const d = r.ok ? await r.json() : null;

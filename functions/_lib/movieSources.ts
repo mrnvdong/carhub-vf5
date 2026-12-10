@@ -1,15 +1,17 @@
 // Shared multi-source movie engine helpers for /api/movie:
-// - CoBePhim (https://cobephim.club + public /api/v1 — Song Ngữ, Đa Server KK/VS)
-// - K20      (https://sc.k-20.xyz — Kho Phim 4K, CLB Phim Xưa MP4, Phim lẻ/bộ K20)
+// - CoBePhim (https://cobephim.rest + public /api/v1 — Song Ngữ, Đa Server KK/VS)
+// - NguonC   (https://phim.nguonc.com/api — 33.800+ phim mới + Tự động ghép luồng Direct HLS Sạch QC từ KK/VS + tương thích ngược K20)
 
-export type ExtraMovieSource = 'cobephim' | 'k20';
+export type ExtraMovieSource = 'cobephim' | 'nguonc' | 'k20';
 
 const UA =
-  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-export const COBEPHIM_SITE_BASE = 'https://cobephim.club';
+export const COBEPHIM_SITE_BASE = 'https://cobephim.rest';
 export const COBEPHIM_API_BASE = 'https://egluy2hhb21vaw5ndw9pbmhl.darkbytes.xyz/api/v1';
-export const K20_BASE = 'https://sc.k-20.xyz';
+export const NGUONC_API_BASE = 'https://phim.nguonc.com/api';
+const KKPHIM_API_BASE = 'https://phimapi.com';
+const VSMOV_API_BASE = 'https://vsmov.com/api';
 
 function decodeEntities(raw: unknown): string {
   if (typeof raw !== 'string') return '';
@@ -95,35 +97,6 @@ async function fetchText(
   }
 }
 
-export function extractK20SubtitlesFromUrl(streamUrl: string): Array<{ label: string; lang: string; url: string }> {
-  try {
-    const u = new URL(streamUrl);
-    const subsParam = u.searchParams.get('subs');
-    if (!subsParam) return [];
-    const parsed = JSON.parse(subsParam);
-    if (!Array.isArray(parsed)) return [];
-    const out: Array<{ label: string; lang: string; url: string }> = [];
-    const seen = new Set<string>();
-    for (const s of parsed) {
-      const subUrl = typeof s?.url === 'string' ? s.url.trim() : '';
-      if (!subUrl || seen.has(subUrl)) continue;
-      seen.add(subUrl);
-      const rawLang = String(s?.lang || s?.code || '').toLowerCase();
-      if (rawLang.startsWith('vi')) {
-        out.push({ label: 'Tiếng Việt', lang: 'vi', url: subUrl });
-      } else if (rawLang.startsWith('en')) {
-        out.push({ label: 'English', lang: 'en', url: subUrl });
-      } else {
-        out.push({ label: rawLang.toUpperCase() || 'CC', lang: rawLang || 'und', url: subUrl });
-      }
-    }
-    out.sort((a, b) => (a.lang === 'vi' && b.lang !== 'vi' ? -1 : b.lang === 'vi' && a.lang !== 'vi' ? 1 : 0));
-    return out;
-  } catch {
-    return [];
-  }
-}
-
 function naturalEpNumber(name: string): number {
   const m = name.match(/(\d+(?:\.\d+)?)/);
   return m ? parseFloat(m[1]) : Number.MAX_SAFE_INTEGER;
@@ -140,7 +113,7 @@ function slugifyVn(s: string): string {
 }
 
 // =========================================================================
-// 2. COBEPHIM (https://cobephim.club + public /api/v1 — Song Ngữ & Đa Server)
+// 1. COBEPHIM (https://cobephim.rest + public /api/v1 — Song Ngữ & Đa Server)
 // =========================================================================
 const COBEPHIM_HEADERS = {
   Origin: COBEPHIM_SITE_BASE,
@@ -264,7 +237,7 @@ export async function handleCobephimMeta() {
 }
 
 async function fetchCobephimSsrGrid(pageUrl: string, page: number) {
-  const html = await fetchText(pageUrl, 12000);
+  const html = await fetchText(pageUrl, 12000, COBEPHIM_HEADERS);
   const rsc = decodeNextRscPayload(html);
   const items: any[] = [];
   const seen = new Set<string>();
@@ -292,7 +265,11 @@ async function fetchCobephimSsrGrid(pageUrl: string, page: number) {
   }
 
   const tpMatch = rsc.match(/"totalPages":(\d+)/);
-  const totalPages = tpMatch ? Math.max(1, parseInt(tpMatch[1], 10)) : items.length >= 20 ? page + 1 : page;
+  const totalPages = tpMatch
+    ? Math.max(1, parseInt(tpMatch[1], 10))
+    : items.length >= 20
+    ? page + 1
+    : page;
   return {
     source: 'cobephim',
     title: 'Kho Phim CoBePhim',
@@ -360,7 +337,6 @@ export async function handleCobephimList(opts: {
   } else if (type === 'dien-anh') {
     chosen = findCol('dien-anh');
   } else {
-    // moi-cap-nhat: gộp Hot + Điện ảnh mới + Song Ngữ + Trung Quốc + Âu Mỹ!
     chosen = [...hotMovies, ...collections.flatMap((c: any) => c?.movies || [])];
   }
 
@@ -406,7 +382,10 @@ export async function handleCobephimSearch(keyword: string) {
   };
 }
 
-function classifyCobephimLink(rawType: string, rawLink: string): {
+function classifyCobephimLink(
+  rawType: string,
+  rawLink: string
+): {
   linkM3u8: string;
   linkEmbed: string;
   isEncrypted4k: boolean;
@@ -428,7 +407,7 @@ function classifyCobephimLink(rawType: string, rawLink: string): {
 function cobephimServerPriority(name: string): number {
   const low = name.toLowerCase();
   if (low.includes('4k')) return 50; // 4K thường dùng %%CHOPHIM_KEY%% nên xếp sau các server mở
-  if (low.includes('(nc)')) return 40; // Server NC (NguonC embed nhiều QC) luôn xếp chót
+  if (low.includes('(nc)')) return 40; // Server NC (NguonC embed) xếp sau KK / VS Direct HLS
   if (low.includes('(kk)')) return 1;
   if (low.includes('song ngữ')) return 2;
   if (low.includes('(vs)')) return 3;
@@ -437,7 +416,11 @@ function cobephimServerPriority(name: string): number {
 }
 
 export async function handleCobephimDetail(slug: string) {
-  const html = await fetchText(`${COBEPHIM_SITE_BASE}/phim/${slug}/tap-latest`, 12000);
+  const html = await fetchText(
+    `${COBEPHIM_SITE_BASE}/phim/${slug}/tap-latest`,
+    12000,
+    COBEPHIM_HEADERS
+  );
   const rsc = decodeNextRscPayload(html);
 
   // 1) Tách object "movie":{...} đầy đủ từ RSC
@@ -495,7 +478,7 @@ export async function handleCobephimDetail(slug: string) {
     const low = n.toLowerCase();
     return !low.includes('(nc)') && !low.includes('4k');
   });
-  // Ẩn server (NC) (streamc.xyz nhiều QC) khi bộ phim đã có ít nhất 1 server sạch (KK / VS / Song Ngữ)
+  // Ẩn server (NC) khi bộ phim đã có ít nhất 1 server sạch Direct HLS (KK / VS / Song Ngữ)
   const filteredServerNames =
     cleanNonNcServers.length > 0
       ? allServerNames.filter((n) => !n.toLowerCase().includes('(nc)'))
@@ -580,7 +563,11 @@ export async function handleResolveCobephim(slug: string, epId: string) {
   if (!isSafeSlug(slug) || !/^\d{1,12}$/.test(epId)) {
     throw new Error('Tham số tập phim CoBePhim không hợp lệ');
   }
-  const html = await fetchText(`${COBEPHIM_SITE_BASE}/phim/${slug}/tap-${epId}`, 12000);
+  const html = await fetchText(
+    `${COBEPHIM_SITE_BASE}/phim/${slug}/tap-${epId}`,
+    12000,
+    COBEPHIM_HEADERS
+  );
   const rsc = decodeNextRscPayload(html);
   const epIdx = rsc.indexOf('{"episode":{"id":');
   if (epIdx < 0) {
@@ -599,260 +586,342 @@ export async function handleResolveCobephim(slug: string, epId: string) {
 }
 
 // =========================================================================
-// 2. K20 (https://sc.k-20.xyz — Phim 4K Direct HLS, CLB Phim Xưa MP4, Phim lẻ/bộ K20)
+// 2. NGUONC (https://phim.nguonc.com/api — 33.800+ Phim + Tự ghép luồng Direct HLS Sạch QC từ KK/VS)
 // =========================================================================
-function encodeK20Slug(stremioType: string, stremioId: string): string {
-  // Chuyển 'vsmov:tan-the-z' -> 'movie--vsmov--tan-the-z' (an toàn cho URL & isSafeSlug)
-  const cleanType = stremioType === 'series' ? 'series' : 'movie';
-  const encodedId = stremioId.replace(/:/g, '--');
-  return `${cleanType}--${encodedId}`;
-}
+const NGUONC_GENRES: Array<{ name: string; slug: string }> = [
+  { name: 'Hành Động', slug: 'hanh-dong' },
+  { name: 'Tình Cảm', slug: 'tinh-cam' },
+  { name: 'Hài Hước', slug: 'hai-huoc' },
+  { name: 'Cổ Trang', slug: 'co-trang' },
+  { name: 'Tâm Lý', slug: 'tam-ly' },
+  { name: 'Hình Sự', slug: 'hinh-su' },
+  { name: 'Chiến Tranh', slug: 'chien-tranh' },
+  { name: 'Võ Thuật', slug: 'vo-thuat' },
+  { name: 'Viễn Tưởng', slug: 'vien-tuong' },
+  { name: 'Phiêu Lưu', slug: 'phieu-luu' },
+  { name: 'Khoa Học', slug: 'khoa-hoc' },
+  { name: 'Kinh Dị', slug: 'kinh-di' },
+  { name: 'Chính Kịch', slug: 'chinh-kich' },
+  { name: 'Bí Ẩn', slug: 'bi-an' },
+  { name: 'Gia Đình', slug: 'gia-dinh' },
+  { name: 'Học Đường', slug: 'hoc-duong' },
+];
 
-function decodeK20Slug(slug: string): { stremioType: 'movie' | 'series'; stremioId: string } | null {
-  const m = slug.match(/^(movie|series)--(.+)$/i);
-  if (!m) return null;
-  const stremioType = m[1].toLowerCase() as 'movie' | 'series';
-  const stremioId = m[2].replace(/--/g, ':');
-  if (!/^[a-z0-9:._-]+$/i.test(stremioId)) return null;
-  return { stremioType, stremioId };
-}
+const NGUONC_COUNTRIES: Array<{ name: string; slug: string }> = [
+  { name: 'Hàn Quốc', slug: 'han-quoc' },
+  { name: 'Trung Quốc', slug: 'trung-quoc' },
+  { name: 'Âu Mỹ', slug: 'au-my' },
+  { name: 'Nhật Bản', slug: 'nhat-ban' },
+  { name: 'Thái Lan', slug: 'thai-lan' },
+  { name: 'Việt Nam', slug: 'viet-nam' },
+  { name: 'Hồng Kông', slug: 'hong-kong' },
+  { name: 'Đài Loan', slug: 'dai-loan' },
+  { name: 'Ấn Độ', slug: 'an-do' },
+];
 
-function normalizeK20MetaItem(m: any, fallbackType = 'movie', badgeQuality = 'HD') {
-  const id = String(m?.id || '').trim();
-  const type = String(m?.type || fallbackType);
-  const yearMatch = String(m?.releaseInfo || '').match(/\d{4}/);
-  const is4k = badgeQuality === '4K';
-  const isClbpx = id.startsWith('clbpx:');
-
+export function handleNguoncMeta() {
   return {
-    id,
-    source: 'k20',
-    name: decodeEntities(m?.name),
-    originName: decodeEntities(m?.description)?.slice(0, 90) || '',
-    slug: encodeK20Slug(type, id),
-    type,
-    posterUrl: String(m?.poster || m?.background || '').trim(),
-    thumbUrl: String(m?.background || m?.poster || '').trim(),
-    year: yearMatch ? Number(yearMatch[0]) : 0,
-    quality: is4k ? '4K' : isClbpx ? '720p' : 'HD',
-    lang: isClbpx ? 'Lồng Tiếng' : 'Vietsub/TM',
-    time: '',
-    episodeCurrent: is4k ? '4K UHD' : isClbpx ? 'Phim Xưa' : 'HD',
-    episodeTotal: '',
-    chieurap: is4k,
-    subDocQuyen: false,
-    rating: 0,
-    categories: [],
-    countries: [],
+    source: 'nguonc',
+    genres: NGUONC_GENRES,
+    countries: NGUONC_COUNTRIES,
   };
 }
 
-export async function handleK20List(opts: { type: string; page: number; limit: number }) {
-  const { type, page, limit } = opts;
-  const skip = (page - 1) * limit;
-  const skipSeg = skip > 0 ? `/skip=${skip}` : '';
+function extractNguoncCategories(catObj: any): {
+  year: number;
+  categories: Array<{ name: string; slug: string }>;
+  countries: Array<{ name: string; slug: string }>;
+} {
+  let year = 0;
+  const categories: Array<{ name: string; slug: string }> = [];
+  const countries: Array<{ name: string; slug: string }> = [];
 
-  let url = `${K20_BASE}/catalog/movie/vsmov-4k${skipSeg}.json`;
-  let fallbackType = 'movie';
-  let badgeQuality = '4K';
+  if (catObj && typeof catObj === 'object') {
+    for (const val of Object.values(catObj) as any[]) {
+      const groupName = String(val?.group?.name || '').toLowerCase();
+      const list = Array.isArray(val?.list) ? val.list : [];
+      if (groupName.includes('năm')) {
+        const y = parseInt(String(list[0]?.name || ''), 10);
+        if (Number.isFinite(y) && y >= 1950 && y <= 2035) year = y;
+      } else if (groupName.includes('thể loại')) {
+        for (const it of list) {
+          const name = decodeEntities(it?.name);
+          const slug = slugifyVn(name);
+          if (name && slug) categories.push({ name, slug });
+        }
+      } else if (groupName.includes('quốc gia')) {
+        for (const it of list) {
+          const name = decodeEntities(it?.name);
+          const slug = slugifyVn(name);
+          if (name && slug) countries.push({ name, slug });
+        }
+      }
+    }
+  }
+  return { year, categories, countries };
+}
 
-  if (type === 'phim-xua') {
-    url = `${K20_BASE}/catalog/movie/clbpx-movie${skipSeg}.json`;
-    fallbackType = 'movie';
-    badgeQuality = '720p';
-  } else if (type === 'phim-le') {
-    url = `${K20_BASE}/catalog/movie/kkphim-movie${skipSeg}.json`;
-    fallbackType = 'movie';
-    badgeQuality = 'HD';
-  } else if (type === 'phim-bo') {
-    url = `${K20_BASE}/catalog/series/kkphim-series${skipSeg}.json`;
-    fallbackType = 'series';
-    badgeQuality = 'HD';
+function normalizeNguoncItem(raw: any) {
+  const posterUrl = String(raw?.thumb_url_webp || raw?.thumb_url || raw?.poster_url || '').trim();
+  const thumbUrl = String(raw?.poster_url_webp || raw?.poster_url || raw?.thumb_url || '').trim();
+  const parsedCats = extractNguoncCategories(raw?.category);
+  const directYear = parseInt(String(raw?.year || ''), 10);
+  const year =
+    Number.isFinite(directYear) && directYear >= 1950 ? directYear : parsedCats.year || 0;
+  const tmdbVote = Number(raw?.tmdb?.vote_average || raw?.imdb?.vote_average) || 0;
+
+  return {
+    id: String(raw?.id || raw?.slug || ''),
+    source: 'nguonc',
+    name: decodeEntities(raw?.name),
+    originName: decodeEntities(raw?.original_name),
+    slug: String(raw?.slug || '').trim(),
+    type: Number(raw?.total_episodes) > 1 ? 'series' : 'single',
+    posterUrl,
+    thumbUrl,
+    year,
+    quality: decodeEntities(raw?.quality) || 'HD',
+    lang: decodeEntities(raw?.language) || 'Vietsub',
+    time: decodeEntities(raw?.time),
+    episodeCurrent: decodeEntities(raw?.current_episode),
+    episodeTotal: raw?.total_episodes ? String(raw.total_episodes) : '',
+    chieurap: false,
+    subDocQuyen: false,
+    rating: tmdbVote > 0 ? Math.round(tmdbVote * 10) / 10 : 0,
+    categories: parsedCats.categories,
+    countries: parsedCats.countries,
+  };
+}
+
+const VALID_NGUONC_LIST_TYPES = new Set(['phim-le', 'phim-bo', 'hoat-hinh', 'tv-shows']);
+
+export async function handleNguoncList(opts: {
+  type: string;
+  category?: string;
+  country?: string;
+  year?: string;
+  page: number;
+}) {
+  const { type, category = '', country = '', year = '', page } = opts;
+  let basePath = `${NGUONC_API_BASE}/films/phim-moi-cap-nhat`;
+
+  if (category && isSafeSlug(category)) {
+    basePath = `${NGUONC_API_BASE}/films/the-loai/${category}`;
+  } else if (country && isSafeSlug(country)) {
+    basePath = `${NGUONC_API_BASE}/films/quoc-gia/${country}`;
+  } else if (year && /^\d{4}$/.test(year)) {
+    basePath = `${NGUONC_API_BASE}/films/nam-phat-hanh/${year}`;
+  } else if (VALID_NGUONC_LIST_TYPES.has(type)) {
+    basePath = `${NGUONC_API_BASE}/films/danh-sach/${type}`;
   }
 
-  const res = await fetchJson(url, 12000);
-  const raw = Array.isArray(res?.metas) ? res.metas : [];
-  const items = raw
-    .slice(0, limit)
-    .map((m: any) => normalizeK20MetaItem(m, fallbackType, badgeQuality))
-    .filter((x: any) => x.id);
+  // NguonC trả 10 phim/trang -> tải gộp 2 trang song song để đủ 20 phim/trang cho lưới CarHub
+  const p1 = (page - 1) * 2 + 1;
+  const p2 = p1 + 1;
+  const [r1, r2] = await Promise.allSettled([
+    fetchJson(`${basePath}?page=${p1}`, 9000),
+    fetchJson(`${basePath}?page=${p2}`, 9000),
+  ]);
 
-  const hasMore = raw.length >= Math.min(limit, 18);
+  if (r1.status !== 'fulfilled') {
+    throw new Error('Không tải được danh sách phim từ NguonC');
+  }
+
+  const raw1 = Array.isArray(r1.value?.items) ? r1.value.items : [];
+  const raw2 = r2.status === 'fulfilled' && Array.isArray(r2.value?.items) ? r2.value.items : [];
+  const seen = new Set<string>();
+  const items: any[] = [];
+  for (const it of [...raw1, ...raw2]) {
+    const norm = normalizeNguoncItem(it);
+    if (norm.slug && !seen.has(norm.slug)) {
+      seen.add(norm.slug);
+      items.push(norm);
+    }
+  }
+
+  const pag = r1.value?.paginate || {};
+  const upstreamTotalPages = Number(pag.total_page) || 1;
+  const totalPages = Math.max(1, Math.ceil(upstreamTotalPages / 2));
+  const totalItems = Number(pag.total_items) || items.length;
+
   return {
-    source: 'k20',
-    title: 'Kho K20 (Phim 4K • CLB Phim Xưa)',
+    source: 'nguonc',
+    title: 'Kho Phim NguonC (33.800+ Phim)',
     page,
-    totalPages: hasMore ? Math.max(page + 1, 15) : page,
-    totalItems: hasMore ? Math.max(page + 1, 15) * limit : skip + items.length,
+    totalPages,
+    totalItems,
     items,
   };
 }
 
-export async function handleK20Search(keyword: string) {
-  const q = encodeURIComponent(keyword);
-  const [r4k, rClb, rKkM, rKkS] = await Promise.allSettled([
-    fetchJson(`${K20_BASE}/catalog/movie/vsmov-4k/search=${q}.json`, 10000),
-    fetchJson(`${K20_BASE}/catalog/movie/clbpx-movie/search=${q}.json`, 10000),
-    fetchJson(`${K20_BASE}/catalog/movie/kkphim-movie/search=${q}.json`, 10000),
-    fetchJson(`${K20_BASE}/catalog/series/kkphim-series/search=${q}.json`, 10000),
-  ]);
-
-  const buckets = [
-    { res: r4k, type: 'movie', q: '4K' },
-    { res: rClb, type: 'movie', q: '720p' },
-    { res: rKkM, type: 'movie', q: 'HD' },
-    { res: rKkS, type: 'series', q: 'HD' },
-  ];
-
-  const seen = new Set<string>();
-  const items: any[] = [];
-  for (const b of buckets) {
-    if (b.res.status !== 'fulfilled' || !Array.isArray(b.res.value?.metas)) continue;
-    for (const m of b.res.value.metas) {
-      const norm = normalizeK20MetaItem(m, b.type, b.q);
-      if (norm.slug && !seen.has(norm.slug)) {
-        seen.add(norm.slug);
-        items.push(norm);
-      }
-    }
-  }
-
+export async function handleNguoncSearch(keyword: string) {
+  const res = await fetchJson(
+    `${NGUONC_API_BASE}/films/search?keyword=${encodeURIComponent(keyword)}`,
+    9000
+  );
+  const raw = Array.isArray(res?.items) ? res.items : [];
+  const items = raw.map(normalizeNguoncItem).filter((x: any) => x.slug);
   return {
-    source: 'k20',
-    title: `Tìm kiếm K20: "${keyword}"`,
+    source: 'nguonc',
+    title: `Tìm kiếm NguonC: "${keyword}"`,
     keyword,
     page: 1,
     totalPages: 1,
     totalItems: items.length,
-    items: items.slice(0, 36),
+    items,
   };
 }
 
-function normalizeK20StreamList(rawStreams: any[]) {
-  const streams = (Array.isArray(rawStreams) ? rawStreams : [])
-    .map((s: any) => {
-      const url = typeof s?.url === 'string' ? s.url.trim() : '';
-      if (!url || !/^https?:\/\//i.test(url)) return null;
-      // Bỏ qua nguonc-hls.m3u8 vì proxy-segment.ts của K20 đang bị CDN NguonC trả 403
-      if (url.includes('/nguonc-hls.m3u8')) return null;
-      const firstLine = decodeEntities(String(s?.title || '').split('\n')[0]);
-      const srcName = decodeEntities(s?.name || '');
-      const label = firstLine || srcName || 'K20 Stream';
-      const isMp4 = /\.(mp4|m4v|webm)(\?|$)/i.test(url) || /\/hx-mp4\b/i.test(url);
-      const subtitles = extractK20SubtitlesFromUrl(url);
-      return { label, url, isMp4, subtitles };
-    })
-    .filter(Boolean) as Array<{
-    label: string;
-    url: string;
-    isMp4: boolean;
-    subtitles: Array<{ label: string; lang: string; url: string }>;
-  }>;
-
-  // Ưu tiên 4K > Thuyết minh > Lồng tiếng > 720p > Vietsub > 360p
-  const rank = (lbl: string): number => {
-    const low = lbl.toLowerCase();
-    if (low.includes('4k')) return 1;
-    if (low.includes('thuyết minh') || low.includes('lồng tiếng')) return 2;
-    if (low.includes('1080') || low.includes('720')) return 3;
-    if (low.includes('vietsub')) return 4;
-    if (low.includes('360')) return 9;
-    return 5;
+function decodeLegacyK20Slug(
+  slug: string
+): { targetSource: 'kkphim' | 'vsmov'; cleanSlug: string } | null {
+  const m = slug.match(/^(?:movie|series)--(kkphim|vsmov)--([a-z0-9-]+)$/i);
+  if (!m) return null;
+  return {
+    targetSource: m[1].toLowerCase() as 'kkphim' | 'vsmov',
+    cleanSlug: m[2].toLowerCase(),
   };
-  streams.sort((a, b) => rank(a.label) - rank(b.label));
-  return streams;
 }
 
-export async function handleResolveK20(mediaType: string, rawId: string) {
-  const cleanType = mediaType === 'series' ? 'series' : 'movie';
-  if (!rawId || !/^[a-z0-9:._-]+$/i.test(rawId) || rawId.length > 200) {
-    throw new Error('ID luồng K20 không hợp lệ');
-  }
-  const res = await fetchJson(
-    `${K20_BASE}/stream/${cleanType}/${encodeURIComponent(rawId)}.json`,
-    14000
-  );
-  const streams = normalizeK20StreamList(res?.streams || []);
-  return { streams };
+function extractDirectHlsServersFromPartner(
+  partnerRes: any,
+  badgePrefix: string
+): Array<{ serverName: string; episodes: any[] }> {
+  if (!Array.isArray(partnerRes?.episodes)) return [];
+  return partnerRes.episodes
+    .map((srv: any) => ({
+      serverName: `${badgePrefix} ${decodeEntities(srv?.server_name) || 'HLS'}`.trim(),
+      episodes: Array.isArray(srv?.server_data)
+        ? srv.server_data
+            .map((ep: any) => ({
+              name: normalizeEpisodeLabel(ep?.name),
+              slug: String(ep?.slug || '').trim(),
+              filename: decodeEntities(ep?.filename),
+              linkEmbed: typeof ep?.link_embed === 'string' ? ep.link_embed.trim() : '',
+              linkM3u8: typeof ep?.link_m3u8 === 'string' ? ep.link_m3u8.trim() : '',
+            }))
+            .filter((ep: any) => ep.linkM3u8 || ep.linkEmbed)
+        : [],
+    }))
+    .filter((srv: any) => srv.episodes.length > 0);
 }
 
-export async function handleK20Detail(slug: string) {
-  const parsed = decodeK20Slug(slug);
-  if (!parsed) {
-    throw new Error('Slug K20 không hợp lệ');
-  }
-  const { stremioType, stremioId } = parsed;
-
-  // Phim 4K / CLB Phim Xưa / Phim K20
-  const metaRes = await fetchJson(
-    `${K20_BASE}/meta/${stremioType}/${encodeURIComponent(stremioId)}.json`,
-    10000
-  );
-  const meta = metaRes?.meta;
-  if (!meta) {
-    throw new Error('Không tìm thấy thông tin phim trên K20');
-  }
-  const is4kHint = stremioId.startsWith('vsmov:') ? '4K' : stremioId.startsWith('clbpx:') ? '720p' : 'HD';
-  const baseItem = normalizeK20MetaItem(meta, stremioType, is4kHint);
-  const videos = Array.isArray(meta.videos) ? meta.videos : [];
-
-  const servers: Array<{ serverName: string; episodes: any[] }> = [];
-
-  if (videos.length > 0) {
-    // Phim nhiều tập (vd CLB Phim Xưa 35 tập, phim bộ KKPhim/VSMov)
-    const epType = meta.type === 'series' || stremioType === 'series' ? 'series' : 'movie';
-    const sortedVids = [...videos].sort(
-      (a, b) => (Number(a?.episode) || 0) - (Number(b?.episode) || 0)
+export async function handleNguoncDetail(slug: string) {
+  // Cứu hộ tự động các phim K20 cũ đã lưu trong Lịch sử / Yêu thích (vd movie--vsmov--tan-the-z)
+  const legacy = decodeLegacyK20Slug(slug);
+  if (legacy) {
+    const fallbackUrl =
+      legacy.targetSource === 'vsmov'
+        ? `${VSMOV_API_BASE}/phim/${legacy.cleanSlug}`
+        : `${KKPHIM_API_BASE}/phim/${legacy.cleanSlug}`;
+    const partner = await fetchJson(fallbackUrl, 9000);
+    const pm = partner?.movie;
+    if (!pm) throw new Error('Không tìm thấy thông tin phim đã lưu');
+    const servers = extractDirectHlsServersFromPartner(
+      partner,
+      legacy.targetSource === 'vsmov' ? '🍿 VS' : '🎬 KK'
     );
-    servers.push({
-      serverName: stremioId.startsWith('clbpx:')
-        ? '📼 CLB Phim Xưa (720p MP4)'
-        : '⚡ K20 Direct HLS',
-      episodes: sortedVids.map((v: any, idx: number) => {
-        const label = decodeEntities(v?.title || v?.name) || `Tập ${v?.episode || idx + 1}`;
-        const vidId = String(v?.id || '');
-        return {
-          name: label,
-          slug: `ep-${idx + 1}`,
-          filename: `${baseItem.name} • ${label}`,
-          linkM3u8: `k20-ep://${epType}/${vidId}`,
-          linkEmbed: '',
-        };
-      }),
-    });
-  } else {
-    // Phim lẻ (vd VSMov 4K): lấy luôn tất cả luồng trực tiếp ngay!
-    const streamRes = await fetchJson(
-      `${K20_BASE}/stream/${stremioType}/${encodeURIComponent(stremioId)}.json`,
-      10000
-    );
-    const streams = normalizeK20StreamList(streamRes?.streams || []);
-    for (const st of streams) {
-      servers.push({
-        serverName: st.label,
-        episodes: [
-          {
-            name: st.label.includes('4K') ? 'Full 4K' : 'Full HD',
-            slug: slugifyVn(st.label) || 'full',
-            filename: `${baseItem.name} • ${st.label}`,
-            linkM3u8: st.url,
-            linkEmbed: '',
-          },
-        ],
-      });
+    return {
+      id: String(pm._id || legacy.cleanSlug),
+      source: 'nguonc',
+      name: decodeEntities(pm.name),
+      originName: decodeEntities(pm.origin_name),
+      slug,
+      type: String(pm.type || 'single'),
+      posterUrl: String(pm.poster_url || pm.thumb_url || ''),
+      thumbUrl: String(pm.thumb_url || pm.poster_url || ''),
+      year: Number(pm.year) || 0,
+      quality: decodeEntities(pm.quality) || 'HD',
+      lang: decodeEntities(pm.lang) || 'Vietsub',
+      time: decodeEntities(pm.time),
+      episodeCurrent: decodeEntities(pm.episode_current),
+      episodeTotal: pm.episode_total ? String(pm.episode_total) : '',
+      chieurap: Boolean(pm.chieurap),
+      subDocQuyen: false,
+      rating: 0,
+      categories: [],
+      countries: [],
+      content: decodeEntities(pm.content),
+      status: decodeEntities(pm.status),
+      trailerUrl: typeof pm.trailer_url === 'string' ? pm.trailer_url.trim() : '',
+      notify: '',
+      showtimes: '',
+      view: Number(pm.view) || 0,
+      actors: Array.isArray(pm.actor) ? pm.actor.map(decodeEntities).filter(Boolean) : [],
+      directors: Array.isArray(pm.director) ? pm.director.map(decodeEntities).filter(Boolean) : [],
+      servers,
+    };
+  }
+
+  // Song song lấy chi tiết NguonC + dò nhanh Direct HLS Sạch QC (2.3s) trên KKPhim & VSMov cho cùng slug!
+  const [ncSettled, kkSettled, vsSettled] = await Promise.allSettled([
+    fetchJson(`${NGUONC_API_BASE}/film/${slug}`, 9000),
+    fetchJson(`${KKPHIM_API_BASE}/phim/${slug}`, 2300),
+    fetchJson(`${VSMOV_API_BASE}/phim/${slug}`, 2300),
+  ]);
+
+  if (ncSettled.status !== 'fulfilled' || !ncSettled.value?.movie) {
+    throw new Error('Không tìm thấy thông tin phim trên NguonC');
+  }
+
+  const m = ncSettled.value.movie;
+  const baseItem = normalizeNguoncItem(m);
+
+  // 1) Ưu tiên ghép các server Direct HLS Sạch QC (KKPhim / VSMov) lên đầu nếu khớp cùng bộ phim!
+  const directCleanServers: Array<{ serverName: string; episodes: any[] }> = [];
+  if (kkSettled.status === 'fulfilled' && kkSettled.value?.movie) {
+    const kkYear = Number(kkSettled.value.movie.year) || 0;
+    if (!baseItem.year || !kkYear || Math.abs(baseItem.year - kkYear) <= 1) {
+      directCleanServers.push(...extractDirectHlsServersFromPartner(kkSettled.value, '⚡ HLS Sạch'));
+    }
+  }
+  if (vsSettled.status === 'fulfilled' && vsSettled.value?.movie) {
+    const vsYear = Number(vsSettled.value.movie.year) || 0;
+    if (!baseItem.year || !vsYear || Math.abs(baseItem.year - vsYear) <= 1) {
+      directCleanServers.push(...extractDirectHlsServersFromPartner(vsSettled.value, '🍿 HLS VS'));
     }
   }
 
+  // 2) Server gốc của NguonC (hỗ trợ cả m3u8 nếu có và Embed chống popup)
+  const ncServers = Array.isArray(m.episodes)
+    ? m.episodes
+        .map((srv: any) => ({
+          serverName: `🎞️ NguonC • ${decodeEntities(srv?.server_name) || 'Server 1'}`,
+          episodes: Array.isArray(srv?.items)
+            ? srv.items
+                .map((ep: any, idx: number) => ({
+                  name: normalizeEpisodeLabel(ep?.name),
+                  slug: String(ep?.slug || `ep-${idx + 1}`).trim(),
+                  filename: `${baseItem.name} • ${normalizeEpisodeLabel(ep?.name)}`,
+                  linkM3u8: typeof ep?.m3u8 === 'string' ? ep.m3u8.trim() : '',
+                  linkEmbed: typeof ep?.embed === 'string' ? ep.embed.trim() : '',
+                }))
+                .filter((ep: any) => ep.linkM3u8 || ep.linkEmbed)
+            : [],
+        }))
+        .filter((srv: any) => srv.episodes.length > 0)
+    : [];
+
   return {
     ...baseItem,
-    content: decodeEntities(meta.description) || 'Phát trực tiếp chuẩn HLS/MP4 từ cụm K20.',
-    status: decodeEntities(meta.releaseInfo),
+    content: decodeEntities(m.description),
+    status: decodeEntities(m.current_episode),
     trailerUrl: '',
     notify: '',
     showtimes: '',
     view: 0,
-    actors: Array.isArray(meta.cast) ? meta.cast.map(decodeEntities).filter(Boolean) : [],
-    directors: Array.isArray(meta.director) ? meta.director.map(decodeEntities).filter(Boolean) : [],
-    servers,
+    actors: typeof m.casts === 'string'
+      ? m.casts
+          .split(',')
+          .map((a: string) => decodeEntities(a))
+          .filter(Boolean)
+      : [],
+    directors: typeof m.director === 'string'
+      ? m.director
+          .split(',')
+          .map((d: string) => decodeEntities(d))
+          .filter(Boolean)
+      : [],
+    servers: [...directCleanServers, ...ncServers],
   };
 }

@@ -2,19 +2,19 @@
 // Engine Phim Rạp ĐA NGUỒN (4 kho phim 100% sạch QC & chuẩn CarPlay):
 // 1) KKPhim   (https://phimapi.com)   — 30.600+ phim, 1080p HLS Sạch QC
 // 2) VSMov    (https://vsmov.com/api) — 38.500+ phim, Chiếu rạp & Subteam (bóc PNG-TS sạch logo/QC)
-// 3) CoBePhim (https://cobephim.club) — Song Ngữ, Đa Server KK/VS
-// 4) K20      (https://sc.k-20.xyz)   — Phim 4K Direct HLS & CLB Phim Xưa MP4
+// 3) CoBePhim (https://cobephim.rest)      — Song Ngữ, Đa Server KK/VS
+// 4) NguonC   (https://phim.nguonc.com/api) — 33.800+ phim + Tự ghép luồng Direct HLS Sạch QC (tương thích ngược K20)
 
 import {
   handleCobephimDetail,
   handleCobephimList,
   handleCobephimMeta,
   handleCobephimSearch,
-  handleK20Detail,
-  handleK20List,
-  handleK20Search,
+  handleNguoncDetail,
+  handleNguoncList,
+  handleNguoncMeta,
+  handleNguoncSearch,
   handleResolveCobephim,
-  handleResolveK20,
 } from '../_lib/movieSources';
 import {
   buildTrustedJsonHeaders,
@@ -25,7 +25,7 @@ import {
   safeFetchExternal,
 } from '../_lib/security';
 
-type MovieSource = 'kkphim' | 'vsmov' | 'cobephim' | 'k20';
+type MovieSource = 'kkphim' | 'vsmov' | 'cobephim' | 'nguonc' | 'k20';
 
 const PHIMAPI_BASE = 'https://phimapi.com';
 const CDN_IMAGE_BASE = 'https://phimimg.com';
@@ -359,22 +359,19 @@ async function handleMovieRequest(
       ? 'vsmov'
       : rawSource === 'cobephim'
       ? 'cobephim'
-      : rawSource === 'k20'
-      ? 'k20'
+      : rawSource === 'nguonc' || rawSource === 'k20'
+      ? 'nguonc'
       : 'kkphim';
 
   // =========================================================================
   // 1. ACTION = META (Danh sách Thể loại & Quốc gia cho 4 kho phim)
   // =========================================================================
   if (action === 'meta') {
-    if (source === 'k20') {
-      return new Response(
-        JSON.stringify({ source: 'k20', genres: [], countries: [] }),
-        {
-          status: 200,
-          headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=86400, s-maxage=86400' },
-        }
-      );
+    if (source === 'nguonc') {
+      return new Response(JSON.stringify(handleNguoncMeta()), {
+        status: 200,
+        headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=86400, s-maxage=86400' },
+      });
     }
     if (source === 'cobephim') {
       try {
@@ -386,7 +383,7 @@ async function handleMovieRequest(
       } catch (err: any) {
         return new Response(
           JSON.stringify({ source: 'cobephim', error: err?.message, genres: [], countries: [] }),
-          { status: 502, headers: JSON_HEADERS }
+          { status: 500, headers: JSON_HEADERS }
         );
       }
     }
@@ -422,7 +419,7 @@ async function handleMovieRequest(
           genres: [],
           countries: [],
         }),
-        { status: 502, headers: JSON_HEADERS }
+        { status: 500, headers: JSON_HEADERS }
       );
     }
   }
@@ -456,22 +453,22 @@ async function handleMovieRequest(
       } catch (err: any) {
         return new Response(
           JSON.stringify({ source: 'cobephim', error: err?.message || 'Lỗi tải CoBePhim', items: [], page: 1, totalPages: 1, totalItems: 0 }),
-          { status: 502, headers: JSON_HEADERS }
+          { status: 500, headers: JSON_HEADERS }
         );
       }
     }
 
-    if (source === 'k20') {
+    if (source === 'nguonc') {
       try {
-        const data = await handleK20List({ type, page, limit });
+        const data = await handleNguoncList({ type, category, country, year, page });
         return new Response(JSON.stringify(data), {
           status: 200,
-          headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=120, s-maxage=120' },
+          headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=180, s-maxage=180' },
         });
       } catch (err: any) {
         return new Response(
-          JSON.stringify({ source: 'k20', error: err?.message || 'Lỗi tải kho K20', items: [], page: 1, totalPages: 1, totalItems: 0 }),
-          { status: 502, headers: JSON_HEADERS }
+          JSON.stringify({ source: 'nguonc', error: err?.message || 'Lỗi tải kho NguonC', items: [], page: 1, totalPages: 1, totalItems: 0 }),
+          { status: 500, headers: JSON_HEADERS }
         );
       }
     }
@@ -544,7 +541,7 @@ async function handleMovieRequest(
             totalPages: 1,
             totalItems: 0,
           }),
-          { status: 502, headers: JSON_HEADERS }
+          { status: 500, headers: JSON_HEADERS }
         );
       }
     }
@@ -643,7 +640,7 @@ async function handleMovieRequest(
           totalPages: 1,
           totalItems: 0,
         }),
-        { status: 502, headers: JSON_HEADERS }
+        { status: 500, headers: JSON_HEADERS }
       );
     }
   }
@@ -687,8 +684,8 @@ async function handleMovieRequest(
           headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=180, s-maxage=180' },
         });
       }
-      if (source === 'k20') {
-        const data = await handleK20Search(keyword);
+      if (source === 'nguonc') {
+        const data = await handleNguoncSearch(keyword);
         return new Response(JSON.stringify(data), {
           status: 200,
           headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=180, s-maxage=180' },
@@ -762,8 +759,8 @@ async function handleMovieRequest(
           ? 'VSMov'
           : source === 'cobephim'
           ? 'CoBePhim'
-          : source === 'k20'
-          ? 'K20'
+          : source === 'nguonc'
+          ? 'NguonC'
           : 'KKPhim';
       return new Response(
         JSON.stringify({
@@ -774,17 +771,17 @@ async function handleMovieRequest(
           totalPages: 1,
           totalItems: 0,
         }),
-        { status: 502, headers: JSON_HEADERS }
+        { status: 500, headers: JSON_HEADERS }
       );
     }
   }
 
   // =========================================================================
-  // 4. ACTION = DETAIL (Chi tiết phim + Server & Tập phim từ KKPhim hoặc VSMov)
+  // 4. ACTION = DETAIL (Chi tiết phim + Server & Tập phim từ 4 nguồn)
   // =========================================================================
   if (action === 'detail') {
     const slug = (reqUrl.searchParams.get('slug') || '').trim().toLowerCase();
-    if (!slug || !isSafeSlug(slug, source === 'k20')) {
+    if (!slug || !isSafeSlug(slug, source === 'nguonc')) {
       return new Response(JSON.stringify({ error: 'Slug phim không hợp lệ' }), {
         status: 400,
         headers: JSON_HEADERS,
@@ -801,22 +798,22 @@ async function handleMovieRequest(
       } catch (err: any) {
         return new Response(
           JSON.stringify({ error: err?.message || 'Không tải được chi tiết phim CoBePhim' }),
-          { status: 502, headers: JSON_HEADERS }
+          { status: 500, headers: JSON_HEADERS }
         );
       }
     }
 
-    if (source === 'k20') {
+    if (source === 'nguonc') {
       try {
-        const detail = await handleK20Detail(slug);
+        const detail = await handleNguoncDetail(slug);
         return new Response(JSON.stringify(detail), {
           status: 200,
-          headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=120, s-maxage=120' },
+          headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=180, s-maxage=180' },
         });
       } catch (err: any) {
         return new Response(
-          JSON.stringify({ error: err?.message || 'Không tải được chi tiết phim K20' }),
-          { status: 502, headers: JSON_HEADERS }
+          JSON.stringify({ error: err?.message || 'Không tải được chi tiết phim NguonC' }),
+          { status: 500, headers: JSON_HEADERS }
         );
       }
     }
@@ -879,7 +876,7 @@ async function handleMovieRequest(
     } catch (err: any) {
       return new Response(
         JSON.stringify({ error: err?.message || 'Không tải được chi tiết phim' }),
-        { status: 502, headers: JSON_HEADERS }
+        { status: 500, headers: JSON_HEADERS }
       );
     }
   }
@@ -986,7 +983,7 @@ async function handleMovieRequest(
       return new Response(
         JSON.stringify({ error: err?.message || 'Không lọc được luồng m3u8' }),
         {
-          status: 502,
+          status: 500,
           headers: { ...JSON_HEADERS, 'Access-Control-Allow-Origin': corsOrigin, Vary: 'Origin' },
         }
       );
@@ -1130,7 +1127,7 @@ async function handleMovieRequest(
     } catch (err: any) {
       return new Response(
         JSON.stringify({ error: err?.message || 'Không tách được luồng phát VSMov' }),
-        { status: 502, headers: JSON_HEADERS }
+        { status: 500, headers: JSON_HEADERS }
       );
     }
   }
@@ -1150,29 +1147,19 @@ async function handleMovieRequest(
     } catch (err: any) {
       return new Response(
         JSON.stringify({ error: err?.message || 'Không lấy được luồng tập CoBePhim' }),
-        { status: 502, headers: JSON_HEADERS }
+        { status: 500, headers: JSON_HEADERS }
       );
     }
   }
 
   // =========================================================================
-  // 8. ACTION = RESOLVE-K20 (Tách luồng Direct HLS/MP4 sạch từ sc.k-20.xyz cho nguồn K20)
+  // 8. ACTION = RESOLVE-K20 (Tương thích ngược)
   // =========================================================================
   if (action === 'resolve-k20') {
-    const mediaType = (reqUrl.searchParams.get('type') || 'movie').trim().toLowerCase();
-    const id = (reqUrl.searchParams.get('id') || '').trim();
-    try {
-      const data = await handleResolveK20(mediaType, id);
-      return new Response(JSON.stringify(data), {
-        status: 200,
-        headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=180, s-maxage=180' },
-      });
-    } catch (err: any) {
-      return new Response(
-        JSON.stringify({ error: err?.message || 'Không lấy được luồng K20' }),
-        { status: 502, headers: JSON_HEADERS }
-      );
-    }
+    return new Response(
+      JSON.stringify({ error: 'Nguồn K20 cũ đã chuyển sang NguonC HLS, vui lòng mở lại phim.' }),
+      { status: 410, headers: JSON_HEADERS }
+    );
   }
 
   return new Response(JSON.stringify({ error: 'Unknown action' }), {

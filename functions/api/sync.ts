@@ -79,7 +79,7 @@ function sanitizePendingNav(nav: any) {
   };
 }
 
-const VALID_MOVIE_SOURCES = new Set(['kkphim', 'vsmov', 'cobephim', 'k20']);
+const VALID_MOVIE_SOURCES = new Set(['kkphim', 'vsmov', 'cobephim', 'nguonc', 'k20']);
 
 function sanitizeMovieItem(m: any) {
   if (!m || typeof m.slug !== 'string' || !m.slug.trim()) return null;

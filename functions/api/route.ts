@@ -152,6 +152,6 @@ export async function onRequestGet(context: any) {
       success: false,
       error: 'Không tìm được đường đi ô tô tới địa điểm này. Vui lòng thử địa điểm khác.',
     }),
-    { status: 502, headers: CORS_HEADERS }
+    { status: 500, headers: CORS_HEADERS }
   );
 }

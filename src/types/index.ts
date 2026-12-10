@@ -240,7 +240,7 @@ export interface NewsTtsProviderInfo {
   voices: NewsTtsVoiceOption[];
 }
 
-export type MovieSource = 'kkphim' | 'vsmov' | 'cobephim' | 'k20';
+export type MovieSource = 'kkphim' | 'vsmov' | 'cobephim' | 'nguonc' | 'k20';
 
 export type MovieListType =
   | 'moi-cap-nhat'

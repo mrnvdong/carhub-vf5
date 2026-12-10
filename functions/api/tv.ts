@@ -22,8 +22,17 @@ const DEFAULT_UA =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
 const VLC_FALLBACK_UA = 'VLC/3.0.20 LibVLC/3.0.20';
 
+function normalizeLiveStreamUrl(rawUrl: string): string {
+  // Wowza Streaming Engine (vd VOV Giao thông str.vov.gov.vn/...sdp_aac/chunklist_w12345.m3u8)
+  // xoay vòng session w<id> liên tục; đổi về /playlist.m3u8 để luôn cấp session mới 24/7!
+  if (/\.sdp[a-z0-9_-]*\/chunklist_w\d+\.m3u8(\?.*)?$/i.test(rawUrl)) {
+    return rawUrl.replace(/\/chunklist_w\d+\.m3u8(\?.*)?$/i, '/playlist.m3u8$1');
+  }
+  return rawUrl;
+}
+
 async function fetchStreamUpstream(
-  targetUrl: string,
+  rawTargetUrl: string,
   opts: {
     ua?: string;
     referer?: string;
@@ -32,6 +41,7 @@ async function fetchStreamUpstream(
     timeoutMs?: number;
   }
 ): Promise<{ response: Response; finalUrl: string; usedUa: string }> {
+  const targetUrl = normalizeLiveStreamUrl(rawTargetUrl);
   const buildHeaders = (userAgent: string): Record<string, string> => {
     const h: Record<string, string> = {
       'User-Agent': userAgent,
@@ -202,7 +212,7 @@ function parseM3uPlaylist(text: string): {
     if (line.startsWith('#')) continue;
 
     if (current) {
-      const streamUrl = line.split('|')[0].trim();
+      const streamUrl = normalizeLiveStreamUrl(line.split('|')[0].trim());
       if (isSafeExternalUrl(streamUrl)) {
         idx++;
         const urlIsMpd = /\.mpd(\?|$)/i.test(streamUrl) || /\/mpd\.php/i.test(streamUrl);
@@ -533,7 +543,7 @@ export async function onRequestGet(context: any) {
             success: false,
             error: `Không tải được danh sách kênh TV (HTTP ${upstream.status}).`,
           }),
-          { status: 502, headers: JSON_HEADERS }
+          { status: 500, headers: JSON_HEADERS }
         );
       }
 
@@ -617,7 +627,7 @@ export async function onRequestGet(context: any) {
           success: false,
           error: err?.message || 'Lỗi kết nối khi tải danh sách kênh TV.',
         }),
-        { status: 502, headers: JSON_HEADERS }
+        { status: 500, headers: JSON_HEADERS }
       );
     }
   }
@@ -662,7 +672,7 @@ export async function onRequestGet(context: any) {
             success: false,
             error: 'Kênh này đang tạm gián đoạn từ máy chủ phát sóng, vui lòng thử kênh khác.',
           }),
-          { status: 502, headers: JSON_HEADERS }
+          { status: 500, headers: JSON_HEADERS }
         );
       }
 
@@ -675,7 +685,7 @@ export async function onRequestGet(context: any) {
             success: false,
             error: `Nguồn phát kênh tạm không phản hồi (HTTP ${upstream.status}).`,
           }),
-          { status: 502, headers: JSON_HEADERS }
+          { status: 500, headers: JSON_HEADERS }
         );
       }
 
@@ -745,7 +755,7 @@ export async function onRequestGet(context: any) {
             success: false,
             error: 'Nguồn kênh không trả về luồng phát HLS/DASH hợp lệ (có thể đang ngoại tuyến).',
           }),
-          { status: 502, headers: JSON_HEADERS }
+          { status: 500, headers: JSON_HEADERS }
         );
       }
 
@@ -772,7 +782,7 @@ export async function onRequestGet(context: any) {
               ? 'Kênh phản hồi quá chậm — có thể luồng trực tiếp chưa lên sóng.'
               : 'Không kết nối được tới máy chủ kênh này.',
         }),
-        { status: 502, headers: JSON_HEADERS }
+        { status: 500, headers: JSON_HEADERS }
       );
     }
   }
@@ -938,7 +948,7 @@ export async function onRequestGet(context: any) {
       });
     } catch {
       return new Response('Proxy timeout', {
-        status: 504,
+        status: 500,
         headers: { 'Access-Control-Allow-Origin': corsOrigin, Vary: 'Origin' },
       });
     }

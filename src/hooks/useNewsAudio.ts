@@ -584,18 +584,36 @@ export function useNewsAudio(
           }
         } else {
           currentStreamingUrlRef.current = '';
-          if (audio) {
-            audio.removeAttribute('src');
-            audio.load();
-          }
           setCurrentTime(0);
           setDuration(0);
-          setIsBuffering(false);
-          setIsPlaying(false);
           if (autoPlay) {
-            onNotifyToastRef.current?.(
-              '📰 Bài này Báo Mới chưa tạo file Audio — bấm "Đọc giọng máy" hoặc đọc trực tiếp'
-            );
+            // Rảnh tay khi lái xe: nếu bài mới chưa có file .m4a thu sẵn, tự chuyển sang đọc Giọng AI Server ngay!
+            const rawText =
+              detail.plainText ||
+              [detail.title || item.title, detail.description || item.description]
+                .filter(Boolean)
+                .join('. ');
+            const maxLen = ttsProviderInfoRef.current?.maxChunkLen || 175;
+            const chunks = splitVietnameseTtsChunks(rawText, maxLen);
+            if (chunks.length > 0) {
+              ttsChunksRef.current = chunks;
+              ttsChunkIdxRef.current = 0;
+              setTtsTotalChunks(chunks.length);
+              setTtsChunkIndex(0);
+              onNotifyToastRef.current?.(
+                `🔊 Đọc tự động giọng AI (${chunks.length} đoạn)`
+              );
+              playServerTtsChunk(0);
+            } else {
+              setIsBuffering(false);
+              setIsPlaying(false);
+            }
+          } else {
+            if (audio && !audio.paused) {
+              audio.pause();
+            }
+            setIsBuffering(false);
+            setIsPlaying(false);
           }
         }
       } catch (err: any) {
@@ -605,7 +623,7 @@ export function useNewsAudio(
         setArticleError(err?.message || 'Không tải được nội dung bài báo');
       }
     },
-    [stopBrowserTts, markAsRead, pickVoiceFromList, loadAudioStream]
+    [stopBrowserTts, markAsRead, pickVoiceFromList, loadAudioStream, playServerTtsChunk]
   );
 
   // Phát bài kế tiếp (tùy chọn tự bỏ qua bài chưa có audio studio khi đang chạy rảnh tay trên xe!)
@@ -1020,6 +1038,9 @@ export function useNewsAudio(
     };
 
     const handleError = () => {
+      // Bỏ qua sự kiện error rỗng khi thẻ <audio> chưa được gán nguồn phát thực
+      if (!audio.getAttribute('src')) return;
+
       // Nếu TTS MP3 server gặp sự cố -> tự chuyển sang dự phòng Web Speech API chia câu ngắn!
       if (isTtsModeRef.current && ttsChunksRef.current.length > 0) {
         startWebSpeechFallback(ttsChunkIdxRef.current, () => {

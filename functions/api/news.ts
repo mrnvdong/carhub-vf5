@@ -511,7 +511,7 @@ export const onRequest: PagesFunction<NewsEnv> = async (context) => {
 
     const edgeCache = (caches as any).default;
     const feedCacheKey = new Request(
-      `https://carhub-news-feed.internal/v2?c=${encodeURIComponent(cat)}&p=${page}&q=${encodeURIComponent(
+      `https://carhub-news-feed.internal/v3?c=${encodeURIComponent(cat)}&p=${page}&q=${encodeURIComponent(
         query.toLowerCase()
       )}`
     );
@@ -553,18 +553,21 @@ export const onRequest: PagesFunction<NewsEnv> = async (context) => {
     }
 
     try {
-      const nextData = await fetchBaoMoiPage(targetPath);
+      // Mục "🎙️ Bản tin Audio": Báo Mới đã ngừng cập nhật /audio.epi (tin cũ nhiều tháng),
+      // trong khi trang chủ / & /tin-moi.epi có tin MỚI NHẤT HÔM NAY kèm đủ 4 giọng đọc AI .m4a!
+      const effectiveFetchPath = !query && cat === 'audio' ? '/' : targetPath;
+      const nextData = await fetchBaoMoiPage(effectiveFetchPath);
       const data = nextData?.props?.pageProps?.resp?.data;
       const content = data?.content || {};
 
       const seen = new Set<string>();
-      const items: NormalizedFeedItem[] = [];
+      const rawCandidates: NormalizedFeedItem[] = [];
 
       const pushRaw = (raw: any, secTitle?: string) => {
         const normalized = normalizeFeedItem(raw, secTitle);
         if (!normalized || seen.has(normalized.id)) return;
         seen.add(normalized.id);
-        items.push(normalized);
+        rawCandidates.push(normalized);
       };
 
       if (Array.isArray(content.sections)) {
@@ -583,6 +586,33 @@ export const onRequest: PagesFunction<NewsEnv> = async (context) => {
       if (Array.isArray(content.items)) {
         for (const it of content.items) {
           pushRaw(it);
+        }
+      }
+
+      let items: NormalizedFeedItem[] = rawCandidates;
+      if (!query && cat === 'audio' && rawCandidates.length > 0) {
+        const probeSlice = rawCandidates.slice(0, 14);
+        const settled = await Promise.allSettled(
+          probeSlice.map((it) => fetchBaoMoiPage(it.url, 4500))
+        );
+        const verifiedAudio: NormalizedFeedItem[] = [];
+        for (let i = 0; i < probeSlice.length; i++) {
+          const r = settled[i];
+          if (r.status !== 'fulfilled') continue;
+          const artContent = r.value?.props?.pageProps?.resp?.data?.content;
+          const hasStudioSpeech =
+            (Array.isArray(artContent?.speechs) && artContent.speechs.length > 0) ||
+            (typeof artContent?.streamingUrl === 'string' && artContent.streamingUrl.trim().length > 0);
+          if (hasStudioSpeech) {
+            verifiedAudio.push({
+              ...probeSlice[i],
+              isAudioPost: true,
+              sectionTitle: probeSlice[i].sectionTitle || 'Bản tin Audio hôm nay',
+            });
+          }
+        }
+        if (verifiedAudio.length >= 4) {
+          items = verifiedAudio;
         }
       }
 
@@ -625,7 +655,7 @@ export const onRequest: PagesFunction<NewsEnv> = async (context) => {
           items: [],
           hasMore: false,
         }),
-        { status: 502, headers: JSON_HEADERS }
+        { status: 500, headers: JSON_HEADERS }
       );
     }
   }
@@ -674,7 +704,7 @@ export const onRequest: PagesFunction<NewsEnv> = async (context) => {
         content.streamingUrl.trim()
       ) {
         voices.push({
-          id: 0,
+          id: 1,
           name: 'Bản tin Audio',
           streamingUrl: content.streamingUrl.trim(),
         });
@@ -689,8 +719,23 @@ export const onRequest: PagesFunction<NewsEnv> = async (context) => {
       if (title) speechParagraphs.push(title);
       if (description) speechParagraphs.push(description);
 
-      if (Array.isArray(content.bodys)) {
-        for (const b of content.bodys) {
+      let bodysSource = Array.isArray(content.bodys) ? content.bodys : [];
+      if (bodysSource.length === 0 && Array.isArray(content.spans) && content.spans.length > 0) {
+        const companionUrl =
+          typeof content.spans[0]?.url === 'string' ? content.spans[0].url.trim() : '';
+        if (isSafeBaoMoiArticlePath(companionUrl) && companionUrl !== rawPath) {
+          try {
+            const compData = await fetchBaoMoiPage(companionUrl, 4500);
+            const compBodys = compData?.props?.pageProps?.resp?.data?.content?.bodys;
+            if (Array.isArray(compBodys) && compBodys.length > 0) {
+              bodysSource = compBodys;
+            }
+          } catch {}
+        }
+      }
+
+      if (Array.isArray(bodysSource)) {
+        for (const b of bodysSource) {
           if (!b || typeof b !== 'object') continue;
           if (b.type === 'text') {
             const text = stripHtml(b.content);
@@ -711,6 +756,10 @@ export const onRequest: PagesFunction<NewsEnv> = async (context) => {
             }
           }
         }
+      }
+
+      if (blocks.length === 0 && description) {
+        blocks.push({ type: 'text', text: description });
       }
 
       const pub = content.publisher && typeof content.publisher === 'object' ? content.publisher : {};
@@ -754,7 +803,7 @@ export const onRequest: PagesFunction<NewsEnv> = async (context) => {
         JSON.stringify({
           error: err?.message || 'Không thể tải chi tiết bài báo từ Báo Mới',
         }),
-        { status: 502, headers: JSON_HEADERS }
+        { status: 500, headers: JSON_HEADERS }
       );
     }
   }
@@ -834,7 +883,7 @@ export const onRequest: PagesFunction<NewsEnv> = async (context) => {
     } catch (err: any) {
       return new Response(
         JSON.stringify({ error: err?.message || 'Không thể proxy luồng audio' }),
-        { status: 502, headers: JSON_HEADERS }
+        { status: 500, headers: JSON_HEADERS }
       );
     }
   }
@@ -864,7 +913,18 @@ export const onRequest: PagesFunction<NewsEnv> = async (context) => {
         headers: { ...JSON_HEADERS, 'Access-Control-Allow-Origin': corsOrigin, Vary: 'Origin' },
       });
     }
-    const rawText = (reqUrl.searchParams.get('q') || '').trim().replace(/\s+/g, ' ');
+    let rawText = (reqUrl.searchParams.get('q') || '').trim();
+    let requestedVoice = (reqUrl.searchParams.get('voice') || '').trim();
+    if (!rawText && request.method === 'POST') {
+      try {
+        const bodyObj = (await request.json()) as { q?: string; text?: string; voice?: string };
+        rawText = String(bodyObj?.q || bodyObj?.text || '').trim();
+        if (!requestedVoice && bodyObj?.voice) {
+          requestedVoice = String(bodyObj.voice).trim();
+        }
+      } catch {}
+    }
+    rawText = rawText.replace(/\s+/g, ' ');
     if (!rawText) {
       return new Response(JSON.stringify({ error: 'Thiếu văn bản cần đọc' }), {
         status: 400,
@@ -872,7 +932,6 @@ export const onRequest: PagesFunction<NewsEnv> = async (context) => {
       });
     }
     const text = rawText.slice(0, 500);
-    const requestedVoice = (reqUrl.searchParams.get('voice') || '').trim();
     const info = buildTtsProviderInfo(env || {});
     const chosenVoiceObj =
       info.voices.find((v) => v.id === requestedVoice) || info.voices[0];
@@ -953,7 +1012,7 @@ export const onRequest: PagesFunction<NewsEnv> = async (context) => {
       if (!synth) {
         return new Response(
           JSON.stringify({ error: 'Không tạo được âm thanh giọng đọc tiếng Việt' }),
-          { status: 502, headers: JSON_HEADERS }
+          { status: 500, headers: JSON_HEADERS }
         );
       }
 
