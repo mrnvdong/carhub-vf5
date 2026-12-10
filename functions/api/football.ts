@@ -613,7 +613,12 @@ async function resolveGaVangStreams(watchRef: string): Promise<FootballStreamOpt
             const sources = Array.isArray(apiJson?.sources) ? apiJson.sources : [];
             const hosts = (Array.isArray(cfg?.hosts) ? cfg.hosts : [])
               .filter((h: any) => h?.host)
-              .sort((a: any, b: any) => Number(b?.weight || 1) - Number(a?.weight || 1));
+              .sort((a: any, b: any) => {
+                // Trên Cloudflare Edge: Tencent CDN mở 200 OK ổn định còn Alibaba thường chặn IP datacenter (403)
+                const aScore = (String(a?.provider || '').toLowerCase() === 'tencent' ? 1000 : 0) + Number(a?.weight || 1);
+                const bScore = (String(b?.provider || '').toLowerCase() === 'tencent' ? 1000 : 0) + Number(b?.weight || 1);
+                return bScore - aScore;
+              });
             const playerOrigin =
               typeof cfg?.player === 'string' && isSafePublicHttpUrl(cfg.player)
                 ? new URL(cfg.player).origin
