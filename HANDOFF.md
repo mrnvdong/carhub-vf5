@@ -1,7 +1,19 @@
 # HANDOFF — CarHub VF5 (`car.nvdong.site` / `carhub-vf5.pages.dev`)
 
 ## 1. Trạng thái hiện tại
-- **Cập nhật:** 2026-12-11 (**v8 — Tích hợp Bóng Đá Trực Tiếp 4 nguồn BLV Việt**) · **Trạng thái:** Đã triển khai trực tiếp và vận hành ổn định 100% tại **`https://car.nvdong.site`** và **`https://carhub-vf5.pages.dev`** (Cloudflare Pages + KV `CARHUB_KV`, Service Worker `carhub-vf5-shell-v9`, `/api/health` đạt **8/8 nguồn XANH 100%**, kiểm chứng trực tiếp 4/4 nguồn bóng đá trả `#EXTM3U 200 OK` ngay luồng đầu trên Cloudflare Edge).
+- **Cập nhật:** 2026-12-11 (**v9 — Tối ưu triệt để tốc độ tải nhạc YouTube, vá lỗi "Trình duyệt không phát được luồng media" & chống đơ buffer**) · **Trạng thái:** Đã triển khai trực tiếp và vận hành ổn định 100% tại **`https://car.nvdong.site`** và **`https://carhub-vf5.pages.dev`** (Cloudflare Pages + KV `CARHUB_KV`, Service Worker `carhub-vf5-shell-v10`, `/api/health` đạt **8/8 nguồn XANH 100%**).
+- **Sửa lỗi lag/đơ nhạc & báo "Trình duyệt không phát được luồng media" (v9 — đồng bộ cả 3 tầng CarHub VF5 + Worker `music.nvdong.site` + Note 8 Relay):**
+  1. **Tầng Frontend (`src/components/VideoPlayer.tsx`, `src/services/homeserverRelay.ts`, `index.html`):**
+     - Vá lỗi tranh chấp `el.play().catch(NotSupportedError)` vs `<audio onError>` vốn nhảy thẳng vào `failActiveTrack('Trình duyệt không phát được luồng media')` trước khi chuyển sang HLS dự phòng; thay bằng state machine `stream -> stream_retry -> hls -> failed` có khóa `stageSeq`/`audioAttemptSeqRef` chống sự kiện trễ, ưu tiên Native HLS trên Safari/iOS/CarPlay và `hls.js` tự phục hồi mạng/media trên Chrome/Android/VF5.
+     - Bổ sung `onCanPlay`, `onStalled`, **watchdog chống đơ** (tự nhảy HLS nếu treo mở bài `>9s` hoặc đứng buffer `>9s`/`18s` giữa bài), thêm `<link rel="preconnect" href="https://music.nvdong.site" crossorigin />` trong `index.html` và **pre-warm bài kế tiếp** (`/api/resolve/:nextId`) sau 5s đang phát.
+  2. **Tầng Worker `music.nvdong.site` (`mrnvdong/BMKMusic`, `web/src/{relay_hub,stream,worker}.ts`):**
+     - Vá lỗi mất **`Content-Length` trên mọi phản hồi `HTTP 206`** (dùng `FixedLengthStream` + buffer `<=128 KB` và `video/mp2t` HLS segment), giữ `Access-Control-Allow-Origin: *` cả trên mã lỗi `404`/`502`/`503`.
+     - Thêm **Cloudflare Edge Cache (`caches.default`)** cho đầu bài 64 KB (phục vụ probe Safari `bytes=0-1` → `0-65535` HIT ngay tại Edge), cửa sổ `1–2 MiB` Range, playlist `/api/hls/:id/index.m3u8` và segment `/api/hls-seg`.
+     - Thêm `waitForRelaySocket(3500)` trong `MusicRelayHub` DO để triệt tiêu lỗi `503 -> 502` khi hầm WS Note 8 nối lại.
+  3. **Tầng Note 8 HomeServer Relay (`/root/.bmkmusic/relay.mjs`):**
+     - Đảo `IOS_PRODUCER` lên đầu (`~100–136ms`, trả đồng thời AAC + HLS trong 1 lần gọi, `gl=VN`), không trả nhầm `audio/webm` cho `?fmt=aac`, cache playlist HLS 3 phút.
+     - Vá lỗi `warmDiskCacheAsync` tải lặp 1 MiB vô ích trên các bản mix dài `>45 MB` (nâng trần cache lên `80 MB`, nhớ `skipWarmKeys` cho mix `>80 MB`, trễ warm 500ms để nhường băng thông phát trực tiếp).
+     - Mở rộng `EDGE_CANDIDATES` ưu tiên cụm `HKG` nhanh (`172.64.150.1`, `104.18.27.120`, `104.17.10.10`), nối lại nhanh `250ms` theo edge gần nhất + gộp chunk nhỏ `4–16 KB` thành khung WS `48–64 KB`.
 - **Bóng Đá Trực Tiếp 4 nguồn BLV Tiếng Việt (`functions/api/football.ts`, `src/services/football.ts`, `src/components/FootballView.tsx`):**
   - Tổng hợp trực tiếp 4 nhà đài từ hệ sinh thái BMKF TV: **Cola TV** (`api.cltvlv.com`), **Xôi Chè** (`xoiche.live`), **Gà Vàng** (`gavang69.com` + `/v2/match-streams` ưu tiên CDN Tencent trước Alibaba qua Proxy `Referer`/`Origin` tránh 403 IP Cloudflare), và **Xôi Lạc** (`xoilacz.ca` + tự chuyển `.flv -> .m3u8` chuẩn iOS CarPlay/Safari).
   - Giao diện chia đôi chuẩn màn VF5 8" (cả Sáng/Tối, 0% blur Turbo, tự cập nhật tỷ số 60s), tự động failover `Direct -> Proxy -> BLV kế tiếp`, nút **Chỉ nghe BLV** (hiển thị bảng tỷ số an toàn khi lái xe), tích hợp **Khóa hình > 15 km/h**, **Giọng nói tiếng Việt** (`"Mở bóng đá"`, `"Xem trận Arsenal"`, `"Mở Gà Vàng"`...) và **QR Co-Pilot** (chọn trận chiếu lên xe từ điện thoại hàng ghế sau).

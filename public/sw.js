@@ -3,7 +3,7 @@
 // - Network-first kèm timeout 4s & dự phòng App Shell cho trang điều hướng (/) khi đi qua hầm chui / mất 4G
 // - TUYỆT ĐỐI không can thiệp /api/* hay luồng media (HLS / MP4 / Range 206 / YouTube)
 
-const CACHE_NAME = 'carhub-vf5-shell-v9';
+const CACHE_NAME = 'carhub-vf5-shell-v10';
 const CORE_URLS = ['/', '/index.html', '/manifest.json', '/car-icon.svg'];
 
 self.addEventListener('install', (event) => {

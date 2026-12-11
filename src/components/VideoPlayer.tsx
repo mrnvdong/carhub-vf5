@@ -89,6 +89,8 @@ import {
   getYoutubeAudioHlsUrl,
   getYoutubeAudioStreamUrl,
   getYoutubeVideoHlsUrl,
+  isNativeHlsPreferredBrowser,
+  prewarmYoutubeTrack,
 } from '../services/homeserverRelay';
 import { fetchSyncedLyrics, LyricsPreferMode, LyricsResult } from '../services/lyrics';
 import { fetchSponsorSegments, getSponsorCategoryLabel } from '../services/sponsorblock';
@@ -377,6 +379,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const activeAudioSourceRef = useRef<'youtube' | 'none'>('none');
   const ytVideoActiveRef = useRef<boolean>(false);
   const ytAudioHlsFallbackTriedRef = useRef<string>('');
+  const audioAttemptSeqRef = useRef<number>(0);
   const lastTrackIdRef = useRef<string>('');
   const modeHandoffRef = useRef<{ videoId: string; time: number; shouldPlay: boolean } | null>(null);
   const consecutiveErrorsRef = useRef<number>(0);
@@ -386,7 +389,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const lastResumeSaveAtRef = useRef<number>(0);
   const isSyncedLyricsVisibleRef = useRef<boolean>(false);
   const failActiveTrackRef = useRef<((msg: string) => void) | null>(null);
-  const triggerYtAudioHlsFallbackRef = useRef<(() => void) | null>(null);
+  const triggerYtAudioHlsFallbackRef = useRef<
+    ((reason?: string, isNotSupported?: boolean, failedSrc?: string) => void) | null
+  >(null);
 
   // SponsorBlock state & anti-loop tracking
   const [sponsorSegments, setSponsorSegments] = useState<SponsorSegment[]>([]);
@@ -1164,6 +1169,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   // Helper dừng sạch <audio> + audio hls.js
   const teardownAudio = useCallback(() => {
+    audioAttemptSeqRef.current += 1;
     activeAudioSourceRef.current = 'none';
     if (audioHlsRef.current) {
       try {
@@ -1253,8 +1259,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         railSection === 'football');
     const shouldAutoPlay = handoff ? handoff.shouldPlay : !shouldSuppressAutoplay;
 
+    const clearErrorSkipTimer = () => {
+      if (errorSkipTimerRef.current) {
+        window.clearTimeout(errorSkipTimerRef.current);
+        errorSkipTimerRef.current = null;
+      }
+    };
+
     const failActiveTrack = (msg: string) => {
       if (controller.signal.aborted) return;
+      clearErrorSkipTimer();
       consecutiveErrorsRef.current += 1;
       setIsPlaying(false);
       setIsBuffering(false);
@@ -1271,10 +1285,35 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     triggerYtAudioHlsFallbackRef.current = null;
 
     let announcedMixResume = false;
-    const applyHandoffAndPlay = (el: HTMLMediaElement) => {
-      const seekTime = initialSeekTime;
+    let watchdogTimer: number | null = null;
+    let retryTimer: number | null = null;
+    const clearAudioTimers = () => {
+      if (watchdogTimer) {
+        window.clearInterval(watchdogTimer);
+        watchdogTimer = null;
+      }
+      if (retryTimer) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
+
+    const applyHandoffAndPlay = (
+      el: HTMLMediaElement,
+      opts?: {
+        seekOverride?: number;
+        attemptSeq?: number;
+        onPlayFailure?: (err: any) => boolean;
+      }
+    ) => {
+      const seekTime = typeof opts?.seekOverride === 'number' ? opts.seekOverride : initialSeekTime;
+      const expectedSeq = opts?.attemptSeq;
+      const isStale = () =>
+        controller.signal.aborted ||
+        (typeof expectedSeq === 'number' && expectedSeq !== audioAttemptSeqRef.current);
+
       const runPlay = () => {
-        if (controller.signal.aborted) return;
+        if (isStale()) return;
         if (!shouldAutoPlay) {
           setIsPlaying(false);
           setIsBuffering(false);
@@ -1282,7 +1321,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         }
         el.play()
           .then(() => {
-            if (!controller.signal.aborted) {
+            if (!isStale()) {
+              clearErrorSkipTimer();
               consecutiveErrorsRef.current = 0;
               setHasUnlockedAudio(true);
               setEmbedError(null);
@@ -1295,18 +1335,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             }
           })
           .catch((err: any) => {
-            if (controller.signal.aborted) return;
+            if (isStale()) return;
             if (err?.name === 'NotAllowedError' || err?.name === 'AbortError') {
               setIsPlaying(false);
               setIsBuffering(false);
-            } else {
-              failActiveTrack('Trình duyệt không phát được luồng media');
+              return;
             }
+            if (opts?.onPlayFailure && opts.onPlayFailure(err)) {
+              return;
+            }
+            failActiveTrack('Trình duyệt không phát được luồng media');
           });
       };
 
       if (seekTime > 0.25) {
         const onMeta = () => {
+          if (isStale()) return;
           try {
             if (isFinite(el.duration) && el.duration > 0) {
               el.currentTime = Math.min(seekTime, Math.max(0, el.duration - 0.5));
@@ -1328,6 +1372,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     const startYoutubeAudio = (resumeAt = 0) => {
       teardownYoutubeVideo();
+      clearAudioTimers();
+      clearErrorSkipTimer();
       if (audioHlsRef.current) {
         try {
           audioHlsRef.current.destroy();
@@ -1336,72 +1382,283 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       }
       const audio = audioRef.current;
       if (!audio || controller.signal.aborted) return;
-      // Không gọi removeAttribute('src') + load() trước khi gán src mới để tránh sự kiện error rỗng bất đồng bộ làm nhảy nhầm sang HLS!
+
+      const baseSeek = resumeAt > 0.25 && !handoff ? resumeAt : initialSeekTime;
+      const attemptSeq = ++audioAttemptSeqRef.current;
+      // Không gọi removeAttribute('src') + load() trước khi gán src mới để tránh sự kiện error rỗng bất đồng bộ!
       activeAudioSourceRef.current = 'youtube';
       setIsBuffering(true);
+      setEmbedError(null);
 
-      const loadHlsAudioFallback = async () => {
-        if (controller.signal.aborted) return;
-        if (ytAudioHlsFallbackTriedRef.current === streamData.id) {
+      let stage: 'stream' | 'stream_retry' | 'hls' | 'failed' = 'stream';
+      let stageSeq = 0;
+      let stageStartedAt = Date.now();
+      let lastWatchTime = -1;
+      let stallTicks = 0;
+
+      const isCurrentAttempt = () =>
+        !controller.signal.aborted &&
+        attemptSeq === audioAttemptSeqRef.current &&
+        activeAudioSourceRef.current === 'youtube';
+
+      const loadHlsAudioFallback = async (resumePos = 0) => {
+        if (!isCurrentAttempt()) return;
+        if (ytAudioHlsFallbackTriedRef.current === streamData.id && stage === 'hls') {
+          stage = 'failed';
           failActiveTrack('Không phát được luồng nhạc YouTube từ HomeServer');
           return;
         }
+        stage = 'hls';
+        const myStageSeq = ++stageSeq;
+        stageStartedAt = Date.now();
+        stallTicks = 0;
         ytAudioHlsFallbackTriedRef.current = streamData.id;
+        clearErrorSkipTimer();
+        setEmbedError(null);
+        setIsBuffering(true);
+
+        if (audioHlsRef.current) {
+          try {
+            audioHlsRef.current.destroy();
+          } catch {}
+          audioHlsRef.current = null;
+        }
+
+        const targetSeek = resumePos > 0.25 ? resumePos : baseSeek;
         const hlsUrl = getYoutubeAudioHlsUrl(streamData.id);
+        const canNativeHls =
+          audio.canPlayType('application/vnd.apple.mpegurl') !== '' ||
+          audio.canPlayType('application/x-mpegURL') !== '';
+
+        // Trên Safari / iOS / CarPlay ưu tiên HLS native AVPlayer trước (0ms tải hls.js, giải mã cứng chuẩn Apple!)
+        if (canNativeHls && isNativeHlsPreferredBrowser()) {
+          audio.src = hlsUrl;
+          audio.load();
+          applyHandoffAndPlay(audio, {
+            seekOverride: targetSeek,
+            attemptSeq,
+            onPlayFailure: () => {
+              if (!isCurrentAttempt() || stageSeq !== myStageSeq) return true;
+              stage = 'failed';
+              failActiveTrack('Không phát được luồng nhạc YouTube từ HomeServer');
+              return true;
+            },
+          });
+          return;
+        }
+
         try {
           const { default: Hls } = await import('hls.js');
-          if (controller.signal.aborted) return;
+          if (!isCurrentAttempt() || stageSeq !== myStageSeq) return;
           if (Hls.isSupported()) {
-            const hls = new Hls({ maxBufferLength: 20, maxMaxBufferLength: 45 });
+            let networkRecoveryCount = 0;
+            let mediaRecoveryCount = 0;
+            const hls = new Hls({
+              maxBufferLength: 30,
+              maxMaxBufferLength: 60,
+              lowLatencyMode: false,
+              fragLoadingTimeOut: 15000,
+              fragLoadingMaxRetry: 4,
+              manifestLoadingTimeOut: 15000,
+              manifestLoadingMaxRetry: 3,
+              startPosition: targetSeek > 0.25 ? targetSeek : -1,
+            });
             audioHlsRef.current = hls;
             hls.loadSource(hlsUrl);
             hls.attachMedia(audio);
             hls.on(Hls.Events.MANIFEST_PARSED, () => {
-              if (!controller.signal.aborted) applyHandoffAndPlay(audio);
+              if (!isCurrentAttempt() || stageSeq !== myStageSeq) return;
+              applyHandoffAndPlay(audio, {
+                seekOverride: targetSeek,
+                attemptSeq,
+                onPlayFailure: () => {
+                  if (!isCurrentAttempt() || stageSeq !== myStageSeq) return true;
+                  stage = 'failed';
+                  failActiveTrack('Luồng âm thanh YouTube bị gián đoạn');
+                  return true;
+                },
+              });
             });
             hls.on(Hls.Events.ERROR, (_ev: any, data: any) => {
-              if (data?.fatal) failActiveTrack('Luồng âm thanh YouTube bị gián đoạn');
+              if (!isCurrentAttempt() || stageSeq !== myStageSeq || !data?.fatal) return;
+              if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRecoveryCount < 2) {
+                networkRecoveryCount += 1;
+                try {
+                  hls.startLoad();
+                  return;
+                } catch {}
+              } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveryCount < 2) {
+                mediaRecoveryCount += 1;
+                try {
+                  hls.recoverMediaError();
+                  return;
+                } catch {}
+              }
+              stage = 'failed';
+              failActiveTrack('Luồng âm thanh YouTube bị gián đoạn');
             });
             return;
           }
         } catch {}
 
-        const canNativeHls =
-          audio.canPlayType('application/vnd.apple.mpegurl') !== '' ||
-          audio.canPlayType('application/x-mpegURL') !== '';
         if (canNativeHls) {
           audio.src = hlsUrl;
           audio.load();
-          applyHandoffAndPlay(audio);
+          applyHandoffAndPlay(audio, {
+            seekOverride: targetSeek,
+            attemptSeq,
+            onPlayFailure: () => {
+              if (!isCurrentAttempt() || stageSeq !== myStageSeq) return true;
+              stage = 'failed';
+              failActiveTrack('Không phát được luồng nhạc YouTube từ HomeServer');
+              return true;
+            },
+          });
           return;
         }
+        stage = 'failed';
         failActiveTrack('Trình duyệt không hỗ trợ luồng nhạc dự phòng');
       };
 
-      triggerYtAudioHlsFallbackRef.current = () => {
-        void loadHlsAudioFallback();
+      const handleAudioFailure = (
+        reason: string,
+        isNotSupported = false,
+        fromStageSeq?: number,
+        failedSrc?: string
+      ): boolean => {
+        if (!isCurrentAttempt() || stage === 'failed') return true;
+        // Bỏ qua sự kiện lỗi cũ từ stage trước (vd: <audio onError> đến sau play().catch() 1ms khi đã chuyển sang HLS!)
+        if (typeof fromStageSeq === 'number' && fromStageSeq !== stageSeq) return true;
+        if (stage === 'hls' && failedSrc && failedSrc.includes('/api/stream/')) return true;
+
+        const curPos =
+          isFinite(audio.currentTime) && audio.currentTime > 0.5 ? audio.currentTime : baseSeek;
+
+        // Lỗi NotSupportedError / MEDIA_ERR_SRC_NOT_SUPPORTED (vd: Safari từ chối ftypdash hoặc 404/502) -> chuyển ngay sang HLS âm thầm!
+        if (stage === 'stream' && isNotSupported) {
+          void loadHlsAudioFallback(curPos);
+          return true;
+        }
+
+        // Lỗi mạng thoáng qua lần đầu -> thử nối lại 1 lần nhanh sau 450ms trước khi chuyển HLS
+        if (stage === 'stream') {
+          stage = 'stream_retry';
+          const retrySeq = ++stageSeq;
+          stageStartedAt = Date.now();
+          stallTicks = 0;
+          clearErrorSkipTimer();
+          setIsBuffering(true);
+          retryTimer = window.setTimeout(() => {
+            if (!isCurrentAttempt() || stage !== 'stream_retry' || stageSeq !== retrySeq) return;
+            audio.src = getYoutubeAudioStreamUrl(streamData.id, 'aac', 1);
+            audio.load();
+            applyHandoffAndPlay(audio, {
+              seekOverride: curPos,
+              attemptSeq,
+              onPlayFailure: (err) =>
+                handleAudioFailure(
+                  'Trình duyệt không phát được luồng media',
+                  err?.name === 'NotSupportedError',
+                  retrySeq
+                ),
+            });
+          }, 450);
+          return true;
+        }
+
+        if (stage === 'stream_retry') {
+          // Chặn lỗi trễ từ lần thử đầu tiên (chưa có &_r=1) làm hủy lần retry
+          if (failedSrc && !failedSrc.includes('_r=1')) return true;
+          void loadHlsAudioFallback(curPos);
+          return true;
+        }
+
+        stage = 'failed';
+        failActiveTrack(reason);
+        return true;
       };
 
+      triggerYtAudioHlsFallbackRef.current = (
+        reason = 'Luồng nhạc YouTube gặp lỗi phát',
+        isNotSupported = false,
+        failedSrc?: string
+      ) => {
+        if (!isCurrentAttempt()) return;
+        handleAudioFailure(reason, isNotSupported, undefined, failedSrc);
+      };
+
+      // Bộ giám sát chống đơ/treo buffer (chỉ kích hoạt khi đang cần phát mà luồng đứng im >9s)
+      watchdogTimer = window.setInterval(() => {
+        if (!isCurrentAttempt() || stage === 'failed') return;
+        const now = Date.now();
+        if (audio.ended) return;
+
+        // 1) Treo lúc mới mở bài (>9s mà readyState < 2 và chưa phát được giây nào) -> tự nhảy sang HLS ổn định
+        if (
+          shouldAutoPlay &&
+          (stage === 'stream' || stage === 'stream_retry') &&
+          audio.readyState < 2 &&
+          audio.currentTime < 0.1 &&
+          now - stageStartedAt > 9000
+        ) {
+          void loadHlsAudioFallback(baseSeek);
+          return;
+        }
+
+        // 2) Đang phát nhưng bị đứng hình/đơ giữa bài (không tiến thêm giây nào sau 9s)
+        if (!audio.paused) {
+          const curT = isFinite(audio.currentTime) ? audio.currentTime : 0;
+          if (lastWatchTime >= 0 && Math.abs(curT - lastWatchTime) < 0.08) {
+            stallTicks += 1;
+            if (stallTicks === 3) {
+              // 9s đứng im -> kích hồi phục nhẹ (startLoad cho HLS hoặc nhích 0.05s cho progressive)
+              if (audioHlsRef.current) {
+                try {
+                  audioHlsRef.current.startLoad();
+                } catch {}
+              } else {
+                try {
+                  audio.currentTime = Math.max(0, curT + 0.05);
+                  audio.play().catch(() => {});
+                } catch {}
+              }
+            } else if (stallTicks >= 6 && (stage === 'stream' || stage === 'stream_retry')) {
+              // 18s vẫn đơ trên progressive -> chuyển sang HLS mượt tại đúng giây hiện tại!
+              void loadHlsAudioFallback(curT);
+            }
+          } else {
+            stallTicks = 0;
+          }
+          lastWatchTime = curT;
+        } else {
+          stallTicks = 0;
+          lastWatchTime = -1;
+        }
+      }, 3000);
+
+      const primaryStageSeq = stageSeq;
       const targetUrl = getYoutubeAudioStreamUrl(streamData.id, 'aac');
       audio.src = targetUrl;
       audio.load();
-      if (resumeAt > 0.25 && !handoff) {
-        const onMeta = () => {
-          try {
-            audio.currentTime = resumeAt;
-          } catch {}
-        };
-        audio.addEventListener('loadedmetadata', onMeta, { once: true });
-      }
-      applyHandoffAndPlay(audio);
+      applyHandoffAndPlay(audio, {
+        seekOverride: baseSeek,
+        attemptSeq,
+        onPlayFailure: (err) =>
+          handleAudioFailure(
+            'Trình duyệt không phát được luồng media',
+            err?.name === 'NotSupportedError',
+            primaryStageSeq
+          ),
+      });
     };
 
     setIsBuffering(true);
 
-    // 1. NGUỒN YOUTUBE CHẾ ĐỘ NGHE NHẠC (Note 8 HomeServer AAC 128kbps + 2GB UFS Cache, 0% iframe)
+    // 1. NGUỒN YOUTUBE CHẾ ĐỘ NGHE NHẠC (Note 8 HomeServer AAC 128kbps + 2GB UFS Cache + CF Edge Cache, 0% iframe)
     if (!effectiveVideoMode) {
       startYoutubeAudio();
       return () => {
+        clearAudioTimers();
         controller.abort();
         failActiveTrackRef.current = null;
         triggerYtAudioHlsFallbackRef.current = null;
@@ -1532,6 +1789,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
 
     return () => {
+      clearAudioTimers();
       controller.abort();
       failActiveTrackRef.current = null;
       triggerYtAudioHlsFallbackRef.current = null;
@@ -1545,6 +1803,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     teardownYoutubeVideo,
     showToast,
   ]);
+
+  // Pre-resolve bài tiếp theo trên Note 8 sau 5s khi bài hiện tại đã phát ổn định -> bấm Next mở gần như tức thì!
+  useEffect(() => {
+    if (!isPlaying || isOfflineStandby || !streamData.id || playbackQueue.length < 2) return;
+    const curIdx = playbackQueue.findIndex((it) => it.id === streamData.id);
+    if (curIdx < 0) return;
+    const nextItem = playbackQueue[(curIdx + 1) % playbackQueue.length];
+    if (!nextItem?.id || nextItem.id === streamData.id) return;
+    const t = window.setTimeout(() => {
+      prewarmYoutubeTrack(nextItem.id);
+    }, 5000);
+    return () => window.clearTimeout(t);
+  }, [isPlaying, isOfflineStandby, streamData.id, playbackQueue]);
 
   useEffect(() => {
     return () => {
@@ -2230,6 +2501,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         className="hidden"
         onPlaying={() => {
           if (activeAudioSourceRef.current === 'none') return;
+          if (errorSkipTimerRef.current) {
+            window.clearTimeout(errorSkipTimerRef.current);
+            errorSkipTimerRef.current = null;
+          }
           attachAudioEq(audioRef.current);
           consecutiveErrorsRef.current = 0;
           setHasUnlockedAudio(true);
@@ -2241,6 +2516,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           setCockpitNewsMode(false);
           newsControllerRef.current?.pauseNews();
         }}
+        onCanPlay={() => {
+          if (activeAudioSourceRef.current === 'none') return;
+          setIsBuffering(false);
+        }}
         onPause={() => {
           if (activeAudioSourceRef.current === 'none') return;
           setIsPlaying(false);
@@ -2249,16 +2528,26 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           if (activeAudioSourceRef.current === 'none') return;
           setIsBuffering(true);
         }}
+        onStalled={() => {
+          if (activeAudioSourceRef.current === 'none') return;
+          setIsBuffering(true);
+        }}
         onError={() => {
           if (activeAudioSourceRef.current === 'none' || audioHlsRef.current) return;
-          const curSrc = audioRef.current?.getAttribute('src') || '';
+          const a = audioRef.current;
+          const curSrc = a?.getAttribute('src') || '';
           if (!curSrc) return;
+          const errCode = a?.error?.code || 0;
+          const isNotSupported = errCode === 4; // MEDIA_ERR_SRC_NOT_SUPPORTED
           if (
             activeAudioSourceRef.current === 'youtube' &&
-            curSrc.includes('/api/stream/') &&
             triggerYtAudioHlsFallbackRef.current
           ) {
-            triggerYtAudioHlsFallbackRef.current();
+            triggerYtAudioHlsFallbackRef.current(
+              'Luồng nhạc YouTube từ HomeServer gặp lỗi phát',
+              isNotSupported,
+              curSrc
+            );
             return;
           }
           failActiveTrackRef.current?.('Luồng nhạc YouTube từ HomeServer gặp lỗi phát');
