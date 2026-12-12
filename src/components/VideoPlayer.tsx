@@ -419,6 +419,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   isPlayingRef.current = isPlaying;
   const lastManualPauseAtRef = useRef<number>(0);
   const [isBuffering, setIsBuffering] = useState<boolean>(true);
+  const isBufferingRef = useRef<boolean>(isBuffering);
+  isBufferingRef.current = isBuffering;
+  const lastMediaProgressTimeRef = useRef<number>(-1);
   const [hasUnlockedAudio, setHasUnlockedAudio] = useState<boolean>(false);
   const hasUnlockedAudioRef = useRef<boolean>(false);
   hasUnlockedAudioRef.current = hasUnlockedAudio;
@@ -1233,6 +1236,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       setDragTime(null);
       setDuration(streamData.duration || 0);
     }
+    lastMediaProgressTimeRef.current = -1;
     setEmbedError(null);
     ytAudioHlsFallbackTriedRef.current = '';
 
@@ -1628,6 +1632,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             }
           } else {
             stallTicks = 0;
+            if (isBufferingRef.current) {
+              setIsBuffering(false);
+            }
           }
           lastWatchTime = curT;
         } else {
@@ -2520,17 +2527,26 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           if (activeAudioSourceRef.current === 'none') return;
           setIsBuffering(false);
         }}
+        onCanPlayThrough={() => {
+          if (activeAudioSourceRef.current === 'none') return;
+          setIsBuffering(false);
+        }}
+        onSeeked={() => {
+          if (activeAudioSourceRef.current === 'none') return;
+          const a = audioRef.current;
+          if (a && a.readyState >= 3) setIsBuffering(false);
+        }}
         onPause={() => {
           if (activeAudioSourceRef.current === 'none') return;
           setIsPlaying(false);
         }}
         onWaiting={() => {
           if (activeAudioSourceRef.current === 'none') return;
-          setIsBuffering(true);
-        }}
-        onStalled={() => {
-          if (activeAudioSourceRef.current === 'none') return;
-          setIsBuffering(true);
+          const a = audioRef.current;
+          // Chỉ bật xoay chờ khi thực sự thiếu dữ liệu kế tiếp (tránh iOS Safari/CarPlay bật giả khi chạm ranh giới Range!)
+          if (a && a.readyState < 3) {
+            setIsBuffering(true);
+          }
         }}
         onError={() => {
           if (activeAudioSourceRef.current === 'none' || audioHlsRef.current) return;
@@ -2556,7 +2572,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           if (activeAudioSourceRef.current === 'none') return;
           const a = audioRef.current;
           if (a) {
-            handleMediaTimeTick(a.currentTime || 0, a.duration);
+            const cur = a.currentTime || 0;
+            if (!a.paused && (a.readyState >= 3 || cur > lastMediaProgressTimeRef.current + 0.05)) {
+              if (isBufferingRef.current) setIsBuffering(false);
+              if (!isPlayingRef.current) setIsPlaying(true);
+            }
+            lastMediaProgressTimeRef.current = cur;
+            handleMediaTimeTick(cur, a.duration);
           }
         }}
         onLoadedMetadata={() => {
@@ -3696,13 +3718,23 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   }}
                   onWaiting={() => {
                     if (!ytVideoActiveRef.current) return;
-                    setIsBuffering(true);
+                    const v = ytVideoRef.current;
+                    if (v && v.readyState < 3) setIsBuffering(true);
+                  }}
+                  onCanPlay={() => {
+                    if (!ytVideoActiveRef.current) return;
+                    setIsBuffering(false);
                   }}
                   onTimeUpdate={() => {
                     if (!ytVideoActiveRef.current) return;
                     const v = ytVideoRef.current;
                     if (v) {
-                      handleMediaTimeTick(v.currentTime || 0, v.duration);
+                      const cur = v.currentTime || 0;
+                      if (!v.paused && (v.readyState >= 3 || cur > lastMediaProgressTimeRef.current + 0.05)) {
+                        if (isBufferingRef.current) setIsBuffering(false);
+                      }
+                      lastMediaProgressTimeRef.current = cur;
+                      handleMediaTimeTick(cur, v.duration);
                     }
                   }}
                   onLoadedMetadata={() => {
