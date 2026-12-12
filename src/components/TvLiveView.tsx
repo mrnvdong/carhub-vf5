@@ -38,6 +38,8 @@ interface TvLiveViewProps {
   onNotifyToast: (msg: string) => void;
   onTvSlotRectChange: (rect: VideoSlotRect | null) => void;
   isLightTheme: boolean;
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
 }
 
 const PingBadge: React.FC<{
@@ -124,6 +126,8 @@ export const TvLiveView: React.FC<TvLiveViewProps> = ({
   onNotifyToast,
   onTvSlotRectChange,
   isLightTheme,
+  isFullscreen: controlledFullscreen,
+  onToggleFullscreen,
 }) => {
   const theme = getCarTheme(isLightTheme);
   const {
@@ -158,7 +162,16 @@ export const TvLiveView: React.FC<TvLiveViewProps> = ({
   const [selectedGroup, setSelectedGroup] = useState<string>('__popular__');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [onlyLiveFilter, setOnlyLiveFilter] = useState<boolean>(false);
-  const [isTvFullscreen, setIsTvFullscreen] = useState<boolean>(false);
+  const [localTvFullscreen, setLocalTvFullscreen] = useState<boolean>(false);
+  const isTvFullscreen =
+    typeof controlledFullscreen === 'boolean' ? controlledFullscreen : localTvFullscreen;
+  const handleToggleTvFullscreen = useCallback(() => {
+    if (onToggleFullscreen) {
+      onToggleFullscreen();
+    } else {
+      setLocalTvFullscreen((v) => !v);
+    }
+  }, [onToggleFullscreen]);
   const [failedLogos, setFailedLogos] = useState<Record<string, boolean>>({});
 
   const outerScrollRef = useRef<HTMLDivElement | null>(null);
@@ -218,15 +231,15 @@ export const TvLiveView: React.FC<TvLiveViewProps> = ({
     };
   }, [onTvSlotRectChange]);
 
-  // Hỗ trợ phím Escape thoát toàn màn hình TV
+  // Hỗ trợ phím Escape thoát toàn màn hình TV khi dùng state cục bộ
   useEffect(() => {
-    if (!isTvFullscreen) return;
+    if (!isTvFullscreen || onToggleFullscreen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIsTvFullscreen(false);
+      if (e.key === 'Escape') setLocalTvFullscreen(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isTvFullscreen]);
+  }, [isTvFullscreen, onToggleFullscreen]);
 
   // Danh sách kênh gốc của nhóm / tìm kiếm (100% không ẩn kênh nào!)
   const baseChannels = useMemo(() => {
@@ -421,7 +434,7 @@ export const TvLiveView: React.FC<TvLiveViewProps> = ({
 
             <button
               type="button"
-              onClick={() => setIsTvFullscreen((v) => !v)}
+              onClick={handleToggleTvFullscreen}
               aria-label={isTvFullscreen ? 'Thu gọn danh sách kênh' : 'Xem TV toàn màn hình'}
               title={isTvFullscreen ? 'Hiện danh sách kênh' : 'Xem toàn màn hình'}
               className={`w-10 h-10 rounded-xl border flex items-center justify-center active:scale-90 transition ${
@@ -439,13 +452,17 @@ export const TvLiveView: React.FC<TvLiveViewProps> = ({
           </div>
         </div>
 
-        {/* Khung neo tọa độ sân khấu TV (Bộ phát TV duy nhất sẽ khớp 100% khung này — 0ms reload khi chuyển Cockpit <-> TV Live!) */}
+        {/* Khung neo tọa độ sân khấu TV (Bộ phát TV duy nhất khớp 100% khung này — toàn màn hình 100% w-screen h-[100dvh] khi phóng to!) */}
         <div
           ref={tvSlotRef}
           aria-label="Khung phát Truyền hình & Radio trực tiếp"
-          className={`relative flex-1 min-h-[190px] car:min-h-0 w-full rounded-2xl overflow-hidden bg-black border ${
-            isLightTheme ? 'border-slate-300' : 'border-white/12'
-          }`}
+          className={
+            isTvFullscreen
+              ? 'fixed inset-0 z-[210] w-screen h-[100dvh] bg-black'
+              : `relative aspect-video car:aspect-auto car:flex-1 min-h-[210px] car:min-h-0 w-full rounded-2xl overflow-hidden bg-black border ${
+                  isLightTheme ? 'border-slate-300' : 'border-white/12'
+                }`
+          }
         />
 
         {/* Thanh điều khiển TV chuẩn cảm ứng ô tô */}

@@ -1,5 +1,18 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { Radio, Loader2, AlertCircle, RefreshCw, ChevronRight } from 'lucide-react';
+import {
+  Radio,
+  Loader2,
+  AlertCircle,
+  RefreshCw,
+  ChevronLeft,
+  ChevronRight,
+  Minimize2,
+  Maximize2,
+  Play,
+  Pause,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import { TvChannel, TvResolvedStream } from '../types';
 import {
   buildTvProxyUrl,
@@ -16,12 +29,16 @@ interface TvPlayerStageProps {
   channel: TvChannel | null;
   isLightTheme: boolean;
   compact?: boolean;
+  isFullscreen?: boolean;
   isMuted: boolean;
   forceProxy: boolean;
   reloadNonce: number;
   videoRef: React.RefObject<HTMLVideoElement>;
   onPauseMusic: () => void;
   onZapNext: () => void;
+  onZapPrev?: () => void;
+  onToggleMute?: () => void;
+  onToggleFullscreen?: () => void;
   onForceProxyRetry: () => void;
   onStatusChange?: (status: TvPlayerStatus) => void;
   onPingUpdate?: (channelId: string, status: 'live' | 'dead', reason?: string) => void;
@@ -73,12 +90,16 @@ export const TvPlayerStage: React.FC<TvPlayerStageProps> = ({
   channel,
   isLightTheme,
   compact = false,
+  isFullscreen = false,
   isMuted,
   forceProxy,
   reloadNonce,
   videoRef,
   onPauseMusic,
   onZapNext,
+  onZapPrev,
+  onToggleMute,
+  onToggleFullscreen,
   onForceProxyRetry,
   onStatusChange,
   onPingUpdate,
@@ -91,6 +112,8 @@ export const TvPlayerStage: React.FC<TvPlayerStageProps> = ({
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [playError, setPlayError] = useState<string | null>(null);
   const [logoFailed, setLogoFailed] = useState<boolean>(false);
+  const [showFsHud, setShowFsHud] = useState<boolean>(true);
+  const lastTapRef = useRef<number>(0);
 
   const hlsRef = useRef<any>(null);
   const shakaRef = useRef<any>(null);
@@ -568,18 +591,45 @@ export const TvPlayerStage: React.FC<TvPlayerStageProps> = ({
     }, 12000);
   };
 
+  useEffect(() => {
+    if (!isFullscreen) {
+      setShowFsHud(true);
+      return;
+    }
+    setShowFsHud(true);
+    const t = window.setTimeout(() => setShowFsHud(false), 4000);
+    return () => window.clearTimeout(t);
+  }, [isFullscreen, channel?.id]);
+
   return (
     <div
-      className={`media-stage relative w-full h-full flex items-center justify-center rounded-2xl overflow-hidden bg-black border shadow-inner ${
-        isLightTheme ? 'border-slate-300' : 'border-white/12'
-      }`}
+      className={
+        isFullscreen
+          ? 'media-stage relative w-full h-full flex items-center justify-center bg-black overflow-hidden'
+          : `media-stage relative w-full h-full flex items-center justify-center rounded-2xl overflow-hidden bg-black border shadow-inner ${
+              isLightTheme ? 'border-slate-300' : 'border-white/12'
+            }`
+      }
     >
       <video
         ref={videoRef}
         playsInline
         autoPlay
         controls={false}
-        onClick={handleTogglePlay}
+        onClick={() => {
+          const now = Date.now();
+          if (now - lastTapRef.current < 280) {
+            lastTapRef.current = 0;
+            onToggleFullscreen?.();
+            return;
+          }
+          lastTapRef.current = now;
+          if (isFullscreen) {
+            setShowFsHud((s) => !s);
+          } else {
+            handleTogglePlay();
+          }
+        }}
         onPlaying={() => {
           if (stallTimerRef.current !== null) {
             window.clearTimeout(stallTimerRef.current);
@@ -590,6 +640,14 @@ export const TvPlayerStage: React.FC<TvPlayerStageProps> = ({
           setPlayError(null);
           if (channel) onPingUpdateRef.current?.(channel.id, 'live');
         }}
+        onCanPlay={() => setIsBuffering(false)}
+        onCanPlayThrough={() => setIsBuffering(false)}
+        onTimeUpdate={() => {
+          const v = videoRef.current;
+          if (v && !v.paused && v.readyState >= 3) {
+            setIsBuffering(false);
+          }
+        }}
         onPause={() => {
           if (stallTimerRef.current !== null) {
             window.clearTimeout(stallTimerRef.current);
@@ -598,11 +656,13 @@ export const TvPlayerStage: React.FC<TvPlayerStageProps> = ({
           setIsPlaying(false);
         }}
         onWaiting={() => {
-          setIsBuffering(true);
+          const v = videoRef.current;
+          if (v && v.readyState < 3) {
+            setIsBuffering(true);
+          }
           armNativeStallWatchdog();
         }}
         onStalled={() => {
-          setIsBuffering(true);
           armNativeStallWatchdog();
         }}
         onError={() => {
@@ -706,6 +766,105 @@ export const TvPlayerStage: React.FC<TvPlayerStageProps> = ({
             {isResolving ? 'Đang bắt sóng trực tiếp...' : 'Đang nạp tín hiệu...'}
           </span>
         </div>
+      )}
+
+      {/* Thanh điều khiển nổi gọn gàng khi xem TV Toàn màn hình (chạm màn hình để hiện/ẩn, bấm đúp để thu nhỏ) */}
+      {isFullscreen && showFsHud && !playError && (
+        <>
+          <div className="absolute top-3 left-3 right-3 z-30 flex items-center justify-between gap-2 pointer-events-none">
+            <div className="pointer-events-auto flex items-center gap-2 px-3 py-1.5 rounded-full bg-black/75 border border-white/15 text-white max-w-[68%]">
+              <span className="px-1.5 py-0.5 rounded bg-rose-600 text-[0.65rem] font-black uppercase shrink-0">
+                {channel?.isVod ? 'PHIM' : channel?.isRadio ? 'RADIO' : 'LIVE'}
+              </span>
+              <span className="text-xs sm:text-sm font-black truncate">
+                {channel ? channel.name : 'TV Live'}
+              </span>
+            </div>
+            {onToggleFullscreen && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleFullscreen();
+                }}
+                aria-label="Thu nhỏ TV"
+                className="pointer-events-auto h-10 px-3.5 rounded-full bg-black/80 hover:bg-black border border-white/25 text-white text-xs font-black flex items-center gap-1.5 active:scale-95 transition"
+              >
+                <Minimize2 className="w-4 h-4" />
+                <span>Thu nhỏ</span>
+              </button>
+            )}
+          </div>
+
+          <div className="absolute bottom-3 left-3 right-3 z-30 flex items-center justify-center gap-2 pointer-events-none">
+            <div className="pointer-events-auto flex items-center gap-2 px-3 py-1.5 rounded-full bg-black/75 border border-white/15">
+              {onZapPrev && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onZapPrev();
+                  }}
+                  aria-label="Kênh trước"
+                  className="w-9 h-9 rounded-full bg-white/15 text-white flex items-center justify-center active:scale-90 transition"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleTogglePlay();
+                }}
+                aria-label={isPlaying ? 'Tạm dừng' : 'Phát'}
+                className="w-10 h-10 rounded-full bg-white text-slate-950 flex items-center justify-center active:scale-90 transition"
+              >
+                {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onZapNext();
+                }}
+                aria-label="Kênh tiếp theo"
+                className="w-9 h-9 rounded-full bg-white/15 text-white flex items-center justify-center active:scale-90 transition"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+              {onToggleMute && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleMute();
+                  }}
+                  aria-label={isMuted ? 'Bật tiếng' : 'Tắt tiếng'}
+                  className="w-9 h-9 rounded-full bg-white/15 text-white flex items-center justify-center active:scale-90 transition"
+                >
+                  {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                </button>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Nút thu gọn / phóng to góc phải khi không fullscreen ở trang TV */}
+      {!isFullscreen && onToggleFullscreen && !compact && !playError && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleFullscreen();
+          }}
+          aria-label="Xem TV toàn màn hình"
+          title="Xem toàn màn hình"
+          className="absolute top-2.5 right-2.5 z-20 w-9 h-9 rounded-xl bg-black/65 hover:bg-black/85 border border-white/20 text-white flex items-center justify-center active:scale-90 transition"
+        >
+          <Maximize2 className="w-4 h-4" />
+        </button>
       )}
 
       {/* Lỗi phát kèm nút thử Proxy / Chuyển kênh */}

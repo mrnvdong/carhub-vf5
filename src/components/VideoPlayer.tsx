@@ -449,6 +449,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [duration, setDuration] = useState<number>(streamData.duration || 0);
 
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [isTvPageFullscreen, setIsTvPageFullscreen] = useState<boolean>(false);
   const [showCinemaBar, setShowCinemaBar] = useState<boolean>(false);
   const [fsCornerExpanded, setFsCornerExpanded] = useState<boolean>(false);
   const fullscreenReturnSectionRef = useRef<RailSection | null>(null);
@@ -553,6 +554,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       setCockpitTvMode(false);
       setCockpitNewsMode(false);
     }
+    if (!isTvView) {
+      setIsTvPageFullscreen(false);
+    }
   }, [isTvView, isNowPlayingView]);
 
   // Nếu người dùng chọn bài nhạc mới từ Tìm kiếm / Khám phá / Playlist -> tắt TV & Báo Audio để không chồng tiếng
@@ -618,25 +622,37 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   }, []);
 
-  const applyTvStageWrapperPosition = useCallback((rect: VideoSlotRect | null) => {
-    const wrapper = tvStageWrapperRef.current;
-    if (!wrapper) return;
-    if (rect && rect.width > 40 && rect.height > 40) {
-      wrapper.style.top = `${rect.top}px`;
-      wrapper.style.left = `${rect.left}px`;
-      wrapper.style.bottom = 'auto';
-      wrapper.style.right = 'auto';
-      wrapper.style.width = `${rect.width}px`;
-      wrapper.style.height = `${rect.height}px`;
-    } else {
-      wrapper.style.top = '';
-      wrapper.style.left = '';
-      wrapper.style.bottom = '';
-      wrapper.style.right = '';
-      wrapper.style.width = '';
-      wrapper.style.height = '';
-    }
-  }, []);
+  const applyTvStageWrapperPosition = useCallback(
+    (rect: VideoSlotRect | null) => {
+      const wrapper = tvStageWrapperRef.current;
+      if (!wrapper) return;
+      if (isTvPageFullscreen && isTvViewRef.current) {
+        wrapper.style.top = '0px';
+        wrapper.style.left = '0px';
+        wrapper.style.bottom = '0px';
+        wrapper.style.right = '0px';
+        wrapper.style.width = '100vw';
+        wrapper.style.height = '100dvh';
+        return;
+      }
+      if (rect && rect.width > 40 && rect.height > 40) {
+        wrapper.style.top = `${rect.top}px`;
+        wrapper.style.left = `${rect.left}px`;
+        wrapper.style.bottom = 'auto';
+        wrapper.style.right = 'auto';
+        wrapper.style.width = `${rect.width}px`;
+        wrapper.style.height = `${rect.height}px`;
+      } else {
+        wrapper.style.top = '';
+        wrapper.style.left = '';
+        wrapper.style.bottom = '';
+        wrapper.style.right = '';
+        wrapper.style.width = '';
+        wrapper.style.height = '';
+      }
+    },
+    [isTvPageFullscreen]
+  );
 
   // Đồng bộ tọa độ bộ phát TV duy nhất vào khung trang TV Live (0 re-render khi resize!)
   const handleTvPageSlotRectChange = useCallback(
@@ -671,7 +687,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       ? cockpitTvRectRef.current
       : null;
     applyTvStageWrapperPosition(activeRect);
-  }, [showTvInPage, showTvInCockpit, isFullscreen, isTvSessionActive, applyTvStageWrapperPosition]);
+  }, [
+    showTvInPage,
+    showTvInCockpit,
+    isFullscreen,
+    isTvPageFullscreen,
+    isTvSessionActive,
+    applyTvStageWrapperPosition,
+  ]);
 
   const showVideoInCockpitRef = useRef<boolean>(showVideoInCockpit);
   showVideoInCockpitRef.current = showVideoInCockpit;
@@ -1022,6 +1045,73 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const handleTvZapNext = useCallback(() => {
     tvController.zapChannel(1);
   }, [tvController]);
+  const handleTvZapPrev = useCallback(() => {
+    tvController.zapChannel(-1);
+  }, [tvController]);
+
+  const handleToggleTvFullscreen = useCallback(() => {
+    const wrapper = tvStageWrapperRef.current as any;
+    const video = tvController.videoRef.current as any;
+    const openingFromCockpit = !isTvViewRef.current;
+    if (openingFromCockpit) {
+      setIsTvSessionActive(true);
+      setCockpitTvMode(true);
+      setCockpitNewsMode(false);
+      newsControllerRef.current?.pauseNews();
+      onChangeRailSection('tv');
+    }
+    setIsTvPageFullscreen((prev) => {
+      const next = openingFromCockpit ? true : !prev;
+      if (next) {
+        if (wrapper && typeof wrapper.requestFullscreen === 'function') {
+          wrapper.requestFullscreen().catch(() => {
+            if (!tvController.activeChannel?.isRadio && video && typeof video.webkitEnterFullscreen === 'function') {
+              try {
+                video.webkitEnterFullscreen();
+              } catch {}
+            }
+          });
+        } else if (!tvController.activeChannel?.isRadio && video && typeof video.webkitEnterFullscreen === 'function') {
+          try {
+            video.webkitEnterFullscreen();
+          } catch {}
+        }
+      } else if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+        document.exitFullscreen().catch(() => {});
+      }
+      return next;
+    });
+  }, [onChangeRailSection, tvController.activeChannel?.isRadio, tvController.videoRef]);
+
+  // Thoát toàn màn hình TV khi người dùng bấm Escape hoặc thoát native fullscreen
+  useEffect(() => {
+    if (!isTvPageFullscreen) return;
+    const onFsChange = () => {
+      if (!document.fullscreenElement) {
+        setIsTvPageFullscreen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsTvPageFullscreen(false);
+        if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+          document.exitFullscreen().catch(() => {});
+        }
+      }
+    };
+    const onWebkitEnd = () => {
+      setIsTvPageFullscreen(false);
+    };
+    const vid = tvController.videoRef.current;
+    document.addEventListener('fullscreenchange', onFsChange);
+    window.addEventListener('keydown', onKey);
+    vid?.addEventListener('webkitendfullscreen', onWebkitEnd);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      window.removeEventListener('keydown', onKey);
+      vid?.removeEventListener('webkitendfullscreen', onWebkitEnd);
+    };
+  }, [isTvPageFullscreen, tvController.videoRef]);
 
   // Đồng hồ xe
   useEffect(() => {
@@ -2608,7 +2698,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         <div
           ref={tvStageWrapperRef}
           className={
-            showTvVisible
+            showTvInPage && isTvPageFullscreen
+              ? 'fixed inset-0 z-[220] w-screen h-[100dvh] bg-black rounded-none overflow-hidden'
+              : showTvVisible
               ? `fixed z-20 overflow-hidden rounded-2xl shadow-xl ${
                   isDraggingCockpitSplit ? 'pointer-events-none' : 'pointer-events-auto'
                 }`
@@ -2619,12 +2711,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             channel={tvController.activeChannel}
             isLightTheme={isLightTheme}
             compact={showTvInCockpit}
+            isFullscreen={Boolean(showTvInPage && isTvPageFullscreen)}
             isMuted={tvController.isMuted}
             forceProxy={tvController.forceProxy}
             reloadNonce={tvController.reloadNonce}
             videoRef={tvController.videoRef}
             onPauseMusic={pauseAllMusicForTv}
             onZapNext={handleTvZapNext}
+            onZapPrev={handleTvZapPrev}
+            onToggleMute={tvController.toggleMute}
+            onToggleFullscreen={handleToggleTvFullscreen}
             onForceProxyRetry={tvController.forceProxyRetry}
             onStatusChange={tvController.setPlayerStatus}
             onPingUpdate={tvController.markChannelLiveState}
@@ -4624,6 +4720,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               onNotifyToast={showToast}
               onTvSlotRectChange={handleTvPageSlotRectChange}
               isLightTheme={isLightTheme}
+              isFullscreen={isTvPageFullscreen}
+              onToggleFullscreen={handleToggleTvFullscreen}
             />
           </Suspense>
         )}

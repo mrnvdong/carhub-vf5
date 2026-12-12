@@ -129,6 +129,8 @@ export const FootballView: React.FC<FootballViewProps> = ({
   const [passengerUnlocked, setPassengerUnlocked] = useState<boolean>(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const stageBoxRef = useRef<HTMLDivElement | null>(null);
+  const lastTapRef = useRef<number>(0);
   const hlsRef = useRef<any>(null);
   const listAbortRef = useRef<AbortController | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
@@ -149,14 +151,61 @@ export const FootballView: React.FC<FootballViewProps> = ({
       currentSpeedKmh > 15
   );
 
-  // Escape key exits fullscreen
+  const toggleFullscreen = useCallback(() => {
+    const stage = stageBoxRef.current;
+    const video = videoRef.current as any;
+    setIsFullscreen((prev) => {
+      const next = !prev;
+      if (next) {
+        if (stage && typeof stage.requestFullscreen === 'function') {
+          stage.requestFullscreen().catch(() => {
+            if (!audioOnlyMode && video && typeof video.webkitEnterFullscreen === 'function') {
+              try {
+                video.webkitEnterFullscreen();
+              } catch {}
+            }
+          });
+        } else if (!audioOnlyMode && video && typeof video.webkitEnterFullscreen === 'function') {
+          try {
+            video.webkitEnterFullscreen();
+          } catch {}
+        }
+      } else if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+        document.exitFullscreen().catch(() => {});
+      }
+      return next;
+    });
+  }, [audioOnlyMode]);
+
+  // Escape & browser fullscreenchange sync
   useEffect(() => {
-    if (!isFullscreen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIsFullscreen(false);
+    const onFsChange = () => {
+      const fsEl = document.fullscreenElement;
+      if (!fsEl && isFullscreen && stageBoxRef.current) {
+        // Khi người dùng bấm Esc thoát native fullscreen -> đồng bộ thoát khỏi CSS fullscreen
+        setIsFullscreen(false);
+      }
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isFullscreen) {
+        setIsFullscreen(false);
+        if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+          document.exitFullscreen().catch(() => {});
+        }
+      }
+    };
+    const onWebkitEnd = () => {
+      setIsFullscreen(false);
+    };
+    const vid = videoRef.current;
+    document.addEventListener('fullscreenchange', onFsChange);
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    vid?.addEventListener('webkitendfullscreen', onWebkitEnd);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      window.removeEventListener('keydown', onKey);
+      vid?.removeEventListener('webkitendfullscreen', onWebkitEnd);
+    };
   }, [isFullscreen]);
 
   // Load match list
@@ -626,7 +675,7 @@ export const FootballView: React.FC<FootballViewProps> = ({
 
             <button
               type="button"
-              onClick={() => setIsFullscreen((v) => !v)}
+              onClick={toggleFullscreen}
               aria-label={isFullscreen ? 'Thu gọn danh sách trận' : 'Xem bóng đá toàn màn hình'}
               title={isFullscreen ? 'Hiện danh sách trận' : 'Xem toàn màn hình'}
               className={`w-10 h-10 rounded-xl border flex items-center justify-center active:scale-90 transition ${
@@ -640,26 +689,50 @@ export const FootballView: React.FC<FootballViewProps> = ({
           </div>
         </div>
 
-        {/* Khung video HLS / Chế độ Chỉ nghe BLV / Khóa hình an toàn */}
+        {/* Khung video HLS / Chế độ Chỉ nghe BLV / Khóa hình an toàn (Toàn màn hình 100% w-screen h-[100dvh] vượt qua mọi dock & header!) */}
         <div
-          className={`relative flex-1 min-h-[195px] car:min-h-0 w-full rounded-2xl overflow-hidden bg-black border flex items-center justify-center ${
-            isLightTheme ? 'border-slate-300' : 'border-white/12'
-          }`}
+          ref={stageBoxRef}
+          className={
+            isFullscreen
+              ? 'fixed inset-0 z-[220] w-screen h-[100dvh] bg-black flex items-center justify-center overflow-hidden'
+              : `relative aspect-video car:aspect-auto car:flex-1 min-h-[210px] car:min-h-0 w-full rounded-2xl overflow-hidden bg-black border flex items-center justify-center ${
+                  isLightTheme ? 'border-slate-300' : 'border-white/12'
+                }`
+          }
         >
           <video
             ref={videoRef}
             playsInline
             autoPlay
             controls={false}
-            onClick={handleTogglePlay}
+            onClick={() => {
+              const now = Date.now();
+              if (now - lastTapRef.current < 280) {
+                lastTapRef.current = 0;
+                toggleFullscreen();
+                return;
+              }
+              lastTapRef.current = now;
+              handleTogglePlay();
+            }}
             onPlaying={() => {
               setIsPlaying(true);
               setIsBuffering(false);
               setPlayError(null);
             }}
+            onCanPlay={() => setIsBuffering(false)}
+            onCanPlayThrough={() => setIsBuffering(false)}
+            onTimeUpdate={() => {
+              const v = videoRef.current;
+              if (v && !v.paused && v.readyState >= 3) {
+                setIsBuffering(false);
+              }
+            }}
             onPause={() => setIsPlaying(false)}
-            onWaiting={() => setIsBuffering(true)}
-            onStalled={() => setIsBuffering(true)}
+            onWaiting={() => {
+              const v = videoRef.current;
+              if (v && v.readyState < 3) setIsBuffering(true);
+            }}
             onError={() => {
               if (isCleaningUpRef.current || hlsRef.current) return;
               if (activeStream) {
@@ -674,6 +747,107 @@ export const FootballView: React.FC<FootballViewProps> = ({
               audioOnlyMode || isSpeedLocked || !activeMatch ? 'opacity-0' : 'opacity-100'
             }`}
           />
+
+          {/* Lớp điều khiển gọn nổi phía trên/dưới khi đang Toàn màn hình Bóng Đá */}
+          {isFullscreen && (
+            <>
+              <div className="absolute top-3 left-3 right-3 z-30 flex items-center justify-between gap-2 pointer-events-none">
+                <div className="pointer-events-auto flex items-center gap-2 px-3 py-1.5 rounded-full bg-black/70 border border-white/15 text-white max-w-[65%]">
+                  {activeMatch?.isLive && (
+                    <span className="px-1.5 py-0.5 rounded bg-rose-600 text-[0.65rem] font-black shrink-0">
+                      {activeMatch.matchMinute || 'LIVE'}
+                    </span>
+                  )}
+                  <span className="text-xs sm:text-sm font-black truncate">
+                    {activeMatch
+                      ? `${activeMatch.homeTeam} ${activeScoreText} ${activeMatch.awayTeam}`
+                      : 'Bóng Đá Trực Tiếp'}
+                  </span>
+                </div>
+
+                <div className="pointer-events-auto flex items-center gap-1.5">
+                  {activeMatch && (
+                    <button
+                      type="button"
+                      onClick={() => setAudioOnlyMode((v) => !v)}
+                      className={`h-10 px-3 rounded-full border text-xs font-black flex items-center gap-1.5 active:scale-95 transition ${
+                        audioOnlyMode
+                          ? 'bg-emerald-600 border-emerald-400 text-white'
+                          : 'bg-black/70 border-white/20 text-white hover:bg-black/90'
+                      }`}
+                    >
+                      {audioOnlyMode ? <Tv className="w-4 h-4" /> : <Headphones className="w-4 h-4" />}
+                      <span className="hidden xs:inline">{audioOnlyMode ? 'Xem hình' : 'Chỉ BLV'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={toggleFullscreen}
+                    aria-label="Thu nhỏ khung hình"
+                    className="h-10 px-3.5 rounded-full bg-black/75 hover:bg-black/95 border border-white/25 text-white text-xs font-black flex items-center gap-1.5 active:scale-95 transition"
+                  >
+                    <Minimize2 className="w-4 h-4" />
+                    <span>Thu nhỏ</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="absolute bottom-3 left-3 right-3 z-30 flex items-center justify-between gap-2 pointer-events-none">
+                <div className="pointer-events-auto flex items-center gap-2 bg-black/70 border border-white/15 rounded-full px-2 py-1.5">
+                  <button
+                    type="button"
+                    onClick={handleTogglePlay}
+                    aria-label={isPlaying ? 'Tạm dừng' : 'Phát'}
+                    className="w-9 h-9 rounded-full bg-white text-slate-950 flex items-center justify-center active:scale-90 transition"
+                  >
+                    {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsMuted((m) => !m)}
+                    aria-label={isMuted ? 'Bật tiếng' : 'Tắt tiếng'}
+                    className="w-9 h-9 rounded-full bg-white/15 text-white flex items-center justify-center active:scale-90 transition"
+                  >
+                    {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                  </button>
+                  {activeStream && (
+                    <button
+                      type="button"
+                      onClick={() => setUseProxy((p) => !p)}
+                      className={`h-8 px-2.5 rounded-full text-xs font-extrabold ${
+                        useProxy || activeStream.needsProxy ? 'bg-sky-500 text-slate-950' : 'bg-white/15 text-white'
+                      }`}
+                    >
+                      {useProxy || activeStream.needsProxy ? 'Proxy' : 'CDN'}
+                    </button>
+                  )}
+                </div>
+
+                {streams.length > 1 && (
+                  <div className="pointer-events-auto flex items-center gap-1 overflow-x-auto no-scrollbar max-w-[55%]">
+                    {streams.map((st, idx) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveStreamIdx(idx);
+                          setUseProxy(Boolean(st.needsProxy));
+                          setPlayError(null);
+                        }}
+                        className={`h-8 px-2.5 rounded-full text-xs font-extrabold whitespace-nowrap border ${
+                          idx === activeStreamIdx
+                            ? 'bg-emerald-500 border-emerald-400 text-slate-950'
+                            : 'bg-black/70 border-white/20 text-white'
+                        }`}
+                      >
+                        {st.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
 
           {/* Màn hình chờ khi chưa chọn trận */}
           {!activeMatch && (
