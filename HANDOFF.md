@@ -1,12 +1,12 @@
-# HANDOFF — CarHub VF5 (`car.nvdong.site` / `carhub-vf5.pages.dev`)
+# HANDOFF — CarHub VF5 (`car.nguyendong.cv` / `carhub-vf5.pages.dev`)
 
 ## 1. Trạng thái hiện tại
-- **Cập nhật:** 2026-12-11 (**v9 — Tối ưu triệt để tốc độ tải nhạc YouTube, vá lỗi "Trình duyệt không phát được luồng media" & chống đơ buffer**) · **Trạng thái:** Đã triển khai trực tiếp và vận hành ổn định 100% tại **`https://car.nvdong.site`** và **`https://carhub-vf5.pages.dev`** (Cloudflare Pages + KV `CARHUB_KV`, Service Worker `carhub-vf5-shell-v10`, `/api/health` đạt **8/8 nguồn XANH 100%**).
-- **Sửa lỗi lag/đơ nhạc & báo "Trình duyệt không phát được luồng media" (v9 — đồng bộ cả 3 tầng CarHub VF5 + Worker `music.nvdong.site` + Note 8 Relay):**
+- **Cập nhật:** 2026-12-11 (**v9 — Tối ưu triệt để tốc độ tải nhạc YouTube, vá lỗi "Trình duyệt không phát được luồng media" & chống đơ buffer**) · **Trạng thái:** Đã triển khai trực tiếp và vận hành ổn định 100% tại **`https://car.nguyendong.cv`** và **`https://carhub-vf5.pages.dev`** (Cloudflare Pages + KV `CARHUB_KV`, Service Worker `carhub-vf5-shell-v10`, `/api/health` đạt **8/8 nguồn XANH 100%**).
+- **Sửa lỗi lag/đơ nhạc & báo "Trình duyệt không phát được luồng media" (v9 — đồng bộ cả 3 tầng CarHub VF5 + Worker `music.nguyendong.cv` + Note 8 Relay):**
   1. **Tầng Frontend (`src/components/VideoPlayer.tsx`, `src/services/homeserverRelay.ts`, `index.html`):**
      - Vá lỗi tranh chấp `el.play().catch(NotSupportedError)` vs `<audio onError>` vốn nhảy thẳng vào `failActiveTrack('Trình duyệt không phát được luồng media')` trước khi chuyển sang HLS dự phòng; thay bằng state machine `stream -> stream_retry -> hls -> failed` có khóa `stageSeq`/`audioAttemptSeqRef` chống sự kiện trễ, ưu tiên Native HLS trên Safari/iOS/CarPlay và `hls.js` tự phục hồi mạng/media trên Chrome/Android/VF5.
-     - Bổ sung `onCanPlay`, `onStalled`, **watchdog chống đơ** (tự nhảy HLS nếu treo mở bài `>9s` hoặc đứng buffer `>9s`/`18s` giữa bài), thêm `<link rel="preconnect" href="https://music.nvdong.site" crossorigin />` trong `index.html` và **pre-warm bài kế tiếp** (`/api/resolve/:nextId`) sau 5s đang phát.
-  2. **Tầng Worker `music.nvdong.site` (`mrnvdong/BMKMusic`, `web/src/{relay_hub,stream,worker}.ts`):**
+     - Bổ sung `onCanPlay`, `onStalled`, **watchdog chống đơ** (tự nhảy HLS nếu treo mở bài `>9s` hoặc đứng buffer `>9s`/`18s` giữa bài), thêm `<link rel="preconnect" href="https://music.nguyendong.cv" crossorigin />` trong `index.html` và **pre-warm bài kế tiếp** (`/api/resolve/:nextId`) sau 5s đang phát.
+  2. **Tầng Worker `music.nguyendong.cv` (`mrnvdong/BMKMusic`, `web/src/{relay_hub,stream,worker}.ts`):**
      - Vá lỗi mất **`Content-Length` trên mọi phản hồi `HTTP 206`** (dùng `FixedLengthStream` + buffer `<=128 KB` và `video/mp2t` HLS segment), giữ `Access-Control-Allow-Origin: *` cả trên mã lỗi `404`/`502`/`503`.
      - Thêm **Cloudflare Edge Cache (`caches.default`)** cho đầu bài 64 KB (phục vụ probe Safari `bytes=0-1` → `0-65535` HIT ngay tại Edge), cửa sổ `1–2 MiB` Range, playlist `/api/hls/:id/index.m3u8` và segment `/api/hls-seg`.
      - Thêm `waitForRelaySocket(3500)` trong `MusicRelayHub` DO để triệt tiêu lỗi `503 -> 502` khi hầm WS Note 8 nối lại.
@@ -18,7 +18,7 @@
   - Tổng hợp trực tiếp 4 nhà đài từ hệ sinh thái BMKF TV: **Cola TV** (`api.cltvlv.com`), **Xôi Chè** (`xoiche.live`), **Gà Vàng** (`gavang69.com` + `/v2/match-streams` ưu tiên CDN Tencent trước Alibaba qua Proxy `Referer`/`Origin` tránh 403 IP Cloudflare), và **Xôi Lạc** (`xoilacz.ca` + tự chuyển `.flv -> .m3u8` chuẩn iOS CarPlay/Safari).
   - Giao diện chia đôi chuẩn màn VF5 8" (cả Sáng/Tối, 0% blur Turbo, tự cập nhật tỷ số 60s), tự động failover `Direct -> Proxy -> BLV kế tiếp`, nút **Chỉ nghe BLV** (hiển thị bảng tỷ số an toàn khi lái xe), tích hợp **Khóa hình > 15 km/h**, **Giọng nói tiếng Việt** (`"Mở bóng đá"`, `"Xem trận Arsenal"`, `"Mở Gà Vàng"`...) và **QR Co-Pilot** (chọn trận chiếu lên xe từ điện thoại hàng ghế sau).
 - **Tổng rà soát & Vá dứt điểm các lỗi logic / nguồn dữ liệu thực tế (v7):**
-  1. **Vá lỗi Cloudflare Custom Domain (`car.nvdong.site`) nuốt JSON lỗi `HTTP 502`/`504`:** Chuyển toàn bộ mã lỗi catch JSON ở `functions/api/*.ts` từ `502`/`504` sang `500` để Cloudflare không ghi đè nội dung thành chuỗi thô `"error code: 502"`.
+  1. **Vá lỗi Cloudflare Custom Domain (`car.nguyendong.cv`) nuốt JSON lỗi `HTTP 502`/`504`:** Chuyển toàn bộ mã lỗi catch JSON ở `functions/api/*.ts` từ `502`/`504` sang `500` để Cloudflare không ghi đè nội dung thành chuỗi thô `"error code: 502"`.
   2. **Rạp Phim 4 nguồn sống 100% + Chống Popup Quảng cáo:**
      - Cập nhật tên miền **CoBePhim** từ `cobephim.club` (bị redirect 301 mất đường dẫn sâu) sang **`https://cobephim.rest`**, khôi phục hoàn toàn trang chi tiết phim, danh sách tập & tách luồng `.m3u8`.
      - Thay thế nguồn **K20** (`sc.k-20.xyz` đã chết hầm `530`) bằng **`NguonC` (`https://phim.nguonc.com/api`, 33.800+ phim)** kèm cơ chế **tự động dò & ghép luồng Direct HLS Sạch QC từ KKPhim/VSMov** ngay trên trang chi tiết + tự cứu hộ các phim `k20` cũ đã lưu trong Lịch sử/Yêu thích + hỗ trợ Tìm gộp 4 nguồn trên cả Màn Xe lẫn điện thoại QR Co-Pilot.
@@ -29,20 +29,20 @@
   4. **Trạm sạc VinFast/V-Green & POI quanh xe (`functions/api/places.ts`):** Loại bỏ nhiễu từ khóa `"Green"` và văn phòng công ty, xếp hạng **`mode=ev` chuẩn theo khoảng cách gần nhất thực tế** (`3.7 km` luôn đứng trước `5.5 km`), bổ sung `mode=gas` (Cây xăng gần nhất).
   5. **TV Live & VOV Giao thông (`functions/api/tv.ts`):** Tự chuẩn hóa link Wowza `chunklist_w<id>.m3u8` sang `/playlist.m3u8` để VOV Giao thông Hà Nội / TP.HCM không bao giờ chết link khi Wowza xoay phiên.
   6. **Trợ lý Giọng nói Tiếng Việt v2 (`voiceCommands.ts` + `App.tsx`):** Mở rộng lên **16 nhóm lệnh rảnh tay** (Tạm dừng, Phát tiếp, Bài tiếp theo, Bài trước, Đài Auto-Mix, Ngẫu nhiên, Yêu thích, Tìm trạm sạc / bãi đỗ xe / cây xăng / cà phê / TTTM, Phóng to / Thu nhỏ cỡ chữ, Chuyển Nhạc ↔ Video, Mở QR / EQ / Pin VF5 / HUD / Phim / VOV / Báo / Sáng-Tối).
-  7. **Tối ưu CarPlay iOS & Màn VF5 8":** 0% `backdrop-filter` toàn cục khi bật Turbo (`html[data-turbo='1']`), 5 mức tỉ lệ chữ (`92% → 158%`), tách gói `React.lazy`, Auto-Resume Mix `>= 8 phút`, 100% YouTube qua Note 8 HomeServer (`https://music.nvdong.site`, 0% SoundCloud, 0% iframe YouTube).
+  7. **Tối ưu CarPlay iOS & Màn VF5 8":** 0% `backdrop-filter` toàn cục khi bật Turbo (`html[data-turbo='1']`), 5 mức tỉ lệ chữ (`92% → 158%`), tách gói `React.lazy`, Auto-Resume Mix `>= 8 phút`, 100% YouTube qua Note 8 HomeServer (`https://music.nguyendong.cv`, 0% SoundCloud, 0% iframe YouTube).
 
 ## 2. File chính
 - **Backend Functions:** [functions/api/football.ts](functions/api/football.ts), [functions/_lib/movieSources.ts](functions/_lib/movieSources.ts), [functions/api/movie.ts](functions/api/movie.ts), [functions/api/news.ts](functions/api/news.ts), [functions/api/places.ts](functions/api/places.ts), [functions/api/tv.ts](functions/api/tv.ts), [functions/api/health.ts](functions/api/health.ts), [functions/api/remote.ts](functions/api/remote.ts), [functions/api/sync.ts](functions/api/sync.ts).
 - **Frontend & Voice/UX:** [src/components/FootballView.tsx](src/components/FootballView.tsx), [src/services/football.ts](src/services/football.ts), [src/services/voiceCommands.ts](src/services/voiceCommands.ts), [src/App.tsx](src/App.tsx), [src/components/VideoPlayer.tsx](src/components/VideoPlayer.tsx), [src/components/MoviesView.tsx](src/components/MoviesView.tsx), [src/components/MoviePlayerStage.tsx](src/components/MoviePlayerStage.tsx), [src/hooks/useNewsAudio.ts](src/hooks/useNewsAudio.ts), [src/components/CoPilotRemoteView.tsx](src/components/CoPilotRemoteView.tsx), [src/index.css](src/index.css).
 
 ## 3. Quyết định đã chốt & Không làm ngược lại
-- **Không trả `status: 502` / `504` cho JSON lỗi từ Cloudflare Pages Functions** (tránh bị Custom Domain `car.nvdong.site` ghi đè thành `"error code: 502"`).
-- **100% YouTube qua Note 8 HomeServer (`https://music.nvdong.site`), 0% SoundCloud, 0% `backdrop-blur` khi chạy Turbo CarPlay.**
+- **Không trả `status: 502` / `504` cho JSON lỗi từ Cloudflare Pages Functions** (tránh bị Custom Domain `car.nguyendong.cv` ghi đè thành `"error code: 502"`).
+- **100% YouTube qua Note 8 HomeServer (`https://music.nguyendong.cv`), 0% SoundCloud, 0% `backdrop-blur` khi chạy Turbo CarPlay.**
 - **Không gọi `audio.removeAttribute('src') + audio.load()` gây sự kiện `error` giả**; luôn bọc `sandbox` chống popup cho `<iframe>` phim bên thứ ba.
 
 ## 4. Lệnh build, kiểm thử & deploy nhanh
 ```bash
 npm run build
 npx wrangler pages deploy dist --project-name carhub-vf5 --branch main
-curl -fsS https://car.nvdong.site/api/health
+curl -fsS https://car.nguyendong.cv/api/health
 ```

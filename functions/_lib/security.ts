@@ -2,7 +2,7 @@
 // redirect-safe external fetch, and streaming payload size guards for Cloudflare Pages Functions.
 
 const TRUSTED_PROD_SUFFIXES = ['.carhub-vf5.pages.dev'];
-const TRUSTED_PROD_EXACT_HOSTS = new Set(['carhub-vf5.pages.dev', 'car.nvdong.site']);
+const TRUSTED_PROD_EXACT_HOSTS = new Set(['carhub-vf5.pages.dev', 'car.nguyendong.cv', 'car.nvdong.site']);
 const LOCAL_DEV_HOSTS = new Set(['localhost', '127.0.0.1']);
 
 function isLocalHost(h: string): boolean {

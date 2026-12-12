@@ -1,11 +1,11 @@
-// Direct Zero-Iframe YouTube Audio & Video Relay powered by Note 8 HomeServer (via music.nvdong.site).
+// Direct Zero-Iframe YouTube Audio & Video Relay powered by Note 8 HomeServer (via music.nguyendong.cv).
 // - Music mode: 128 kbps AAC M4A with HTTP 206 Range + Note 8 2 GB UFS LRU cache (<20ms HIT),
 //   with automatic HLS audio fallback if progressive fails.
 // - Video mode: Adaptive 360p -> 480p -> 720p -> 1080p -> 2K (1440p) -> 4K (2160p) HLS
 //   (native AVPlayer on iOS/CarPlay, hls.js ABR on Chrome/Android).
 // - Full CORS (Access-Control-Allow-Origin: *) -> enables CarHub VF5 5-band DSP Equalizer & Speed-Volume on YouTube!
 
-export const HOMESERVER_RELAY_ORIGIN = 'https://music.nvdong.site';
+export const HOMESERVER_RELAY_ORIGIN = 'https://music.nguyendong.cv';
 
 const prewarmedTracks = new Map<string, number>();
 
