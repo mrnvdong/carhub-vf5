@@ -1,0 +1,7 @@
+name = "carhub-edge-domain"
+main = "worker.js"
+compatibility_date = "2025-05-01"
+workers_dev = false
+routes = [
+  { pattern = "car.nguyendong.cv", custom_domain = true }
+]

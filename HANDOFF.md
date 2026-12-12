@@ -1,7 +1,7 @@
 # HANDOFF — CarHub VF5 (`car.nguyendong.cv` / `carhub-vf5.pages.dev`)
 
 ## 1. Trạng thái hiện tại
-- **Cập nhật:** 2026-12-11 (**v9 — Tối ưu triệt để tốc độ tải nhạc YouTube, vá lỗi "Trình duyệt không phát được luồng media" & chống đơ buffer**) · **Trạng thái:** Đã triển khai trực tiếp và vận hành ổn định 100% tại **`https://car.nguyendong.cv`** và **`https://carhub-vf5.pages.dev`** (Cloudflare Pages + KV `CARHUB_KV`, Service Worker `carhub-vf5-shell-v10`, `/api/health` đạt **8/8 nguồn XANH 100%**).
+- **Cập nhật:** 2026-12-12 (**v9.1 — Chuyển tên miền live 100% sang `https://car.nguyendong.cv` & `https://music.nguyendong.cv`, bump SW `carhub-vf5-shell-v11`**) · **Trạng thái:** Đã triển khai live 100% tại **`https://car.nguyendong.cv`** (qua Cloudflare Worker Custom Domain [edge-domain/worker.js](edge-domain/worker.js) định tuyến 0-ms về Cloudflare Pages `carhub-vf5` + `CARHUB_KV`; đã xác thực `200 OK` trên `/`, `/api/health`, `/api/tv`, `/api/football`, `note8-relay` XANH qua `https://music.nguyendong.cv/api/health`).
 - **Sửa lỗi lag/đơ nhạc & báo "Trình duyệt không phát được luồng media" (v9 — đồng bộ cả 3 tầng CarHub VF5 + Worker `music.nguyendong.cv` + Note 8 Relay):**
   1. **Tầng Frontend (`src/components/VideoPlayer.tsx`, `src/services/homeserverRelay.ts`, `index.html`):**
      - Vá lỗi tranh chấp `el.play().catch(NotSupportedError)` vs `<audio onError>` vốn nhảy thẳng vào `failActiveTrack('Trình duyệt không phát được luồng media')` trước khi chuyển sang HLS dự phòng; thay bằng state machine `stream -> stream_retry -> hls -> failed` có khóa `stageSeq`/`audioAttemptSeqRef` chống sự kiện trễ, ưu tiên Native HLS trên Safari/iOS/CarPlay và `hls.js` tự phục hồi mạng/media trên Chrome/Android/VF5.
