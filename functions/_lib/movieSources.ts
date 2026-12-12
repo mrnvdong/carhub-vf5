@@ -1,6 +1,8 @@
 // Shared multi-source movie engine helpers for /api/movie:
-// - CoBePhim (https://cobephim.rest + public /api/v1 — Song Ngữ, Đa Server KK/VS)
-// - NguonC   (https://phim.nguonc.com/api — 33.800+ phim mới + Tự động ghép luồng Direct HLS Sạch QC từ KK/VS + tương thích ngược K20)
+// - CoBePhim (dynamic KV mirror + public /api/v1 — Song Ngữ, Đa Server KK/VS)
+// - NguonC   (dynamic KV mirror — 33.800+ phim mới + Tự động ghép luồng Direct HLS Sạch QC từ KK/VS)
+
+import type { SourceRegistryDoc } from './sourceScanner';
 
 export type ExtraMovieSource = 'cobephim' | 'nguonc' | 'k20';
 
@@ -12,6 +14,28 @@ export const COBEPHIM_API_BASE = 'https://egluy2hhb21vaw5ndw9pbmhl.darkbytes.xyz
 export const NGUONC_API_BASE = 'https://phim.nguonc.com/api';
 const KKPHIM_API_BASE = 'https://phimapi.com';
 const VSMOV_API_BASE = 'https://vsmov.com/api';
+
+export interface MovieSourceUrls {
+  kkphimApiBase?: string;
+  vsmovApiBase?: string;
+  vsmovWebBase?: string;
+  cobephimSiteBase?: string;
+  cobephimApiBase?: string;
+  nguoncApiBase?: string;
+}
+
+export function resolveMovieSourceUrls(reg?: SourceRegistryDoc): Required<MovieSourceUrls> {
+  const s = reg?.sources;
+  const trim = (v: string | undefined, fb: string) => (v && v.trim() ? v.trim().replace(/\/+$/, '') : fb);
+  return {
+    kkphimApiBase: trim(s?.kkphim?.apiUrl || s?.kkphim?.url, KKPHIM_API_BASE),
+    vsmovApiBase: trim(s?.vsmov?.apiUrl || s?.vsmov?.url, VSMOV_API_BASE),
+    vsmovWebBase: trim(s?.vsmov?.webUrl, 'https://vsmov.com'),
+    cobephimSiteBase: trim(s?.cobephim?.webUrl || s?.cobephim?.url, COBEPHIM_SITE_BASE),
+    cobephimApiBase: trim(s?.cobephim?.apiUrl, COBEPHIM_API_BASE),
+    nguoncApiBase: trim(s?.nguonc?.apiUrl || s?.nguonc?.url, NGUONC_API_BASE),
+  };
+}
 
 function decodeEntities(raw: unknown): string {
   if (typeof raw !== 'string') return '';
@@ -115,10 +139,13 @@ function slugifyVn(s: string): string {
 // =========================================================================
 // 1. COBEPHIM (https://cobephim.rest + public /api/v1 — Song Ngữ & Đa Server)
 // =========================================================================
-const COBEPHIM_HEADERS = {
-  Origin: COBEPHIM_SITE_BASE,
-  Referer: `${COBEPHIM_SITE_BASE}/`,
-};
+function cobephimHeaders(siteBase: string): Record<string, string> {
+  const clean = siteBase.replace(/\/+$/, '');
+  return {
+    Origin: clean,
+    Referer: `${clean}/`,
+  };
+}
 
 function decodeNextRscPayload(html: string): string {
   const parts: string[] = [];
@@ -209,8 +236,11 @@ function normalizeCobephimItem(raw: any) {
   };
 }
 
-export async function handleCobephimMeta() {
-  const menus = await fetchJson(`${COBEPHIM_API_BASE}/menus`, 10000, COBEPHIM_HEADERS);
+export async function handleCobephimMeta(urls?: MovieSourceUrls) {
+  const resolved = resolveMovieSourceUrls();
+  const siteBase = (urls?.cobephimSiteBase || resolved.cobephimSiteBase).replace(/\/+$/, '');
+  const apiBase = (urls?.cobephimApiBase || resolved.cobephimApiBase).replace(/\/+$/, '');
+  const menus = await fetchJson(`${apiBase}/menus`, 10000, cobephimHeaders(siteBase));
   const genres: Array<{ name: string; slug: string }> = [];
   const countries: Array<{ name: string; slug: string }> = [];
 
@@ -236,8 +266,8 @@ export async function handleCobephimMeta() {
   return { source: 'cobephim', genres, countries };
 }
 
-async function fetchCobephimSsrGrid(pageUrl: string, page: number) {
-  const html = await fetchText(pageUrl, 12000, COBEPHIM_HEADERS);
+async function fetchCobephimSsrGrid(pageUrl: string, page: number, siteBase: string) {
+  const html = await fetchText(pageUrl, 12000, cobephimHeaders(siteBase));
   const rsc = decodeNextRscPayload(html);
   const items: any[] = [];
   const seen = new Set<string>();
@@ -280,39 +310,48 @@ async function fetchCobephimSsrGrid(pageUrl: string, page: number) {
   };
 }
 
-export async function handleCobephimList(opts: {
-  type: string;
-  category: string;
-  country: string;
-  page: number;
-}) {
+export async function handleCobephimList(
+  opts: {
+    type: string;
+    category: string;
+    country: string;
+    page: number;
+  },
+  urls?: MovieSourceUrls
+) {
   const { type, category, country, page } = opts;
+  const resolved = resolveMovieSourceUrls();
+  const siteBase = (urls?.cobephimSiteBase || resolved.cobephimSiteBase).replace(/\/+$/, '');
+  const apiBase = (urls?.cobephimApiBase || resolved.cobephimApiBase).replace(/\/+$/, '');
+  const headers = cobephimHeaders(siteBase);
 
   if (category && isSafeSlug(category)) {
     return await fetchCobephimSsrGrid(
-      `${COBEPHIM_SITE_BASE}/the-loai/${category}?page=${page}`,
-      page
+      `${siteBase}/the-loai/${category}?page=${page}`,
+      page,
+      siteBase
     );
   }
   if (country && isSafeSlug(country)) {
     return await fetchCobephimSsrGrid(
-      `${COBEPHIM_SITE_BASE}/quoc-gia/${country}?page=${page}`,
-      page
+      `${siteBase}/quoc-gia/${country}?page=${page}`,
+      page,
+      siteBase
     );
   }
   if (type === 'phim-le') {
-    return await fetchCobephimSsrGrid(`${COBEPHIM_SITE_BASE}/phim-le?page=${page}`, page);
+    return await fetchCobephimSsrGrid(`${siteBase}/phim-le?page=${page}`, page, siteBase);
   }
   if (type === 'phim-bo') {
-    return await fetchCobephimSsrGrid(`${COBEPHIM_SITE_BASE}/phim-bo?page=${page}`, page);
+    return await fetchCobephimSsrGrid(`${siteBase}/phim-bo?page=${page}`, page, siteBase);
   }
 
   // Các tab tuyển chọn (Hot & Song Ngữ / Song Ngữ / Trung Quốc mới / Âu Mỹ mới / Điện ảnh mới) dùng public JSON API siêu nhanh!
   const [hotRes, listsRes] = await Promise.allSettled([
     page === 1
-      ? fetchJson(`${COBEPHIM_API_BASE}/movies/hot`, 10000, COBEPHIM_HEADERS)
+      ? fetchJson(`${apiBase}/movies/hot`, 10000, headers)
       : Promise.resolve({ result: [] }),
-    fetchJson(`${COBEPHIM_API_BASE}/lists/homepageLists?page=1`, 10000, COBEPHIM_HEADERS),
+    fetchJson(`${apiBase}/lists/homepageLists?page=1`, 10000, headers),
   ]);
 
   const hotMovies =
@@ -363,11 +402,14 @@ export async function handleCobephimList(opts: {
   };
 }
 
-export async function handleCobephimSearch(keyword: string) {
+export async function handleCobephimSearch(keyword: string, urls?: MovieSourceUrls) {
+  const resolved = resolveMovieSourceUrls();
+  const siteBase = (urls?.cobephimSiteBase || resolved.cobephimSiteBase).replace(/\/+$/, '');
+  const apiBase = (urls?.cobephimApiBase || resolved.cobephimApiBase).replace(/\/+$/, '');
   const res = await fetchJson(
-    `${COBEPHIM_API_BASE}/movies/search?keyword=${encodeURIComponent(keyword)}`,
+    `${apiBase}/movies/search?keyword=${encodeURIComponent(keyword)}`,
     10000,
-    COBEPHIM_HEADERS
+    cobephimHeaders(siteBase)
   );
   const raw = Array.isArray(res?.result) ? res.result : [];
   const items = raw.map(normalizeCobephimItem).filter((x: any) => x.slug);
@@ -415,11 +457,15 @@ function cobephimServerPriority(name: string): number {
   return 10;
 }
 
-export async function handleCobephimDetail(slug: string) {
+export async function handleCobephimDetail(slug: string, urls?: MovieSourceUrls) {
+  const resolved = resolveMovieSourceUrls();
+  const siteBase = (urls?.cobephimSiteBase || resolved.cobephimSiteBase).replace(/\/+$/, '');
+  const apiBase = (urls?.cobephimApiBase || resolved.cobephimApiBase).replace(/\/+$/, '');
+  const headers = cobephimHeaders(siteBase);
   const html = await fetchText(
-    `${COBEPHIM_SITE_BASE}/phim/${slug}/tap-latest`,
+    `${siteBase}/phim/${slug}/tap-latest`,
     12000,
-    COBEPHIM_HEADERS
+    headers
   );
   const rsc = decodeNextRscPayload(html);
 
@@ -456,9 +502,9 @@ export async function handleCobephimDetail(slug: string) {
   if (movieObj.id) {
     try {
       const epsRes = await fetchJson(
-        `${COBEPHIM_API_BASE}/episodes/by-idMovie/${movieObj.id}`,
+        `${apiBase}/episodes/by-idMovie/${movieObj.id}`,
         10000,
-        COBEPHIM_HEADERS
+        headers
       );
       if (Array.isArray(epsRes)) allEps = epsRes;
     } catch {}
@@ -559,14 +605,16 @@ export async function handleCobephimDetail(slug: string) {
   };
 }
 
-export async function handleResolveCobephim(slug: string, epId: string) {
+export async function handleResolveCobephim(slug: string, epId: string, urls?: MovieSourceUrls) {
   if (!isSafeSlug(slug) || !/^\d{1,12}$/.test(epId)) {
     throw new Error('Tham số tập phim CoBePhim không hợp lệ');
   }
+  const resolved = resolveMovieSourceUrls();
+  const siteBase = (urls?.cobephimSiteBase || resolved.cobephimSiteBase).replace(/\/+$/, '');
   const html = await fetchText(
-    `${COBEPHIM_SITE_BASE}/phim/${slug}/tap-${epId}`,
+    `${siteBase}/phim/${slug}/tap-${epId}`,
     12000,
-    COBEPHIM_HEADERS
+    cobephimHeaders(siteBase)
   );
   const rsc = decodeNextRscPayload(html);
   const epIdx = rsc.indexOf('{"episode":{"id":');
@@ -695,24 +743,28 @@ function normalizeNguoncItem(raw: any) {
 
 const VALID_NGUONC_LIST_TYPES = new Set(['phim-le', 'phim-bo', 'hoat-hinh', 'tv-shows']);
 
-export async function handleNguoncList(opts: {
-  type: string;
-  category?: string;
-  country?: string;
-  year?: string;
-  page: number;
-}) {
+export async function handleNguoncList(
+  opts: {
+    type: string;
+    category?: string;
+    country?: string;
+    year?: string;
+    page: number;
+  },
+  urls?: MovieSourceUrls
+) {
   const { type, category = '', country = '', year = '', page } = opts;
-  let basePath = `${NGUONC_API_BASE}/films/phim-moi-cap-nhat`;
+  const nguoncBase = (urls?.nguoncApiBase || NGUONC_API_BASE).replace(/\/+$/, '');
+  let basePath = `${nguoncBase}/films/phim-moi-cap-nhat`;
 
   if (category && isSafeSlug(category)) {
-    basePath = `${NGUONC_API_BASE}/films/the-loai/${category}`;
+    basePath = `${nguoncBase}/films/the-loai/${category}`;
   } else if (country && isSafeSlug(country)) {
-    basePath = `${NGUONC_API_BASE}/films/quoc-gia/${country}`;
+    basePath = `${nguoncBase}/films/quoc-gia/${country}`;
   } else if (year && /^\d{4}$/.test(year)) {
-    basePath = `${NGUONC_API_BASE}/films/nam-phat-hanh/${year}`;
+    basePath = `${nguoncBase}/films/nam-phat-hanh/${year}`;
   } else if (VALID_NGUONC_LIST_TYPES.has(type)) {
-    basePath = `${NGUONC_API_BASE}/films/danh-sach/${type}`;
+    basePath = `${nguoncBase}/films/danh-sach/${type}`;
   }
 
   // NguonC trả 10 phim/trang -> tải gộp 2 trang song song để đủ 20 phim/trang cho lưới CarHub
@@ -754,9 +806,10 @@ export async function handleNguoncList(opts: {
   };
 }
 
-export async function handleNguoncSearch(keyword: string) {
+export async function handleNguoncSearch(keyword: string, urls?: MovieSourceUrls) {
+  const nguoncBase = (urls?.nguoncApiBase || NGUONC_API_BASE).replace(/\/+$/, '');
   const res = await fetchJson(
-    `${NGUONC_API_BASE}/films/search?keyword=${encodeURIComponent(keyword)}`,
+    `${nguoncBase}/films/search?keyword=${encodeURIComponent(keyword)}`,
     9000
   );
   const raw = Array.isArray(res?.items) ? res.items : [];
@@ -806,14 +859,19 @@ function extractDirectHlsServersFromPartner(
     .filter((srv: any) => srv.episodes.length > 0);
 }
 
-export async function handleNguoncDetail(slug: string) {
+export async function handleNguoncDetail(slug: string, urls?: MovieSourceUrls) {
+  const resolved = resolveMovieSourceUrls();
+  const kkBase = (urls?.kkphimApiBase || resolved.kkphimApiBase).replace(/\/+$/, '');
+  const vsBase = (urls?.vsmovApiBase || resolved.vsmovApiBase).replace(/\/+$/, '');
+  const nguoncBase = (urls?.nguoncApiBase || resolved.nguoncApiBase).replace(/\/+$/, '');
+
   // Cứu hộ tự động các phim K20 cũ đã lưu trong Lịch sử / Yêu thích (vd movie--vsmov--tan-the-z)
   const legacy = decodeLegacyK20Slug(slug);
   if (legacy) {
     const fallbackUrl =
       legacy.targetSource === 'vsmov'
-        ? `${VSMOV_API_BASE}/phim/${legacy.cleanSlug}`
-        : `${KKPHIM_API_BASE}/phim/${legacy.cleanSlug}`;
+        ? `${vsBase}/phim/${legacy.cleanSlug}`
+        : `${kkBase}/phim/${legacy.cleanSlug}`;
     const partner = await fetchJson(fallbackUrl, 9000);
     const pm = partner?.movie;
     if (!pm) throw new Error('Không tìm thấy thông tin phim đã lưu');
@@ -855,9 +913,9 @@ export async function handleNguoncDetail(slug: string) {
 
   // Song song lấy chi tiết NguonC + dò nhanh Direct HLS Sạch QC (2.3s) trên KKPhim & VSMov cho cùng slug!
   const [ncSettled, kkSettled, vsSettled] = await Promise.allSettled([
-    fetchJson(`${NGUONC_API_BASE}/film/${slug}`, 9000),
-    fetchJson(`${KKPHIM_API_BASE}/phim/${slug}`, 2300),
-    fetchJson(`${VSMOV_API_BASE}/phim/${slug}`, 2300),
+    fetchJson(`${nguoncBase}/film/${slug}`, 9000),
+    fetchJson(`${kkBase}/phim/${slug}`, 2300),
+    fetchJson(`${vsBase}/phim/${slug}`, 2300),
   ]);
 
   if (ncSettled.status !== 'fulfilled' || !ncSettled.value?.movie) {

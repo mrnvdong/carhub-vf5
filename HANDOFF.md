@@ -1,7 +1,11 @@
 # HANDOFF — CarHub VF5 (`car.nguyendong.cv` / `carhub-vf5.pages.dev`)
 
 ## 1. Trạng thái hiện tại
-- **Cập nhật:** 2026-12-12 (**v9.6 — Né thanh bar trái Apple CarPlay & Triệt tiêu màn đen 5s lúc mở trang (`carhub-vf5-shell-v16`)**) · **Trạng thái:** Đã triển khai live 100% tại **`https://car.nguyendong.cv`** (Cloudflare Pages `carhub-vf5` + Worker Edge Cache [edge-domain/worker.js](edge-domain/worker.js); `/api/health` 9/9 upstream XANH).
+- **Cập nhật:** 2026-12-12 (**v9.7 — Bộ quét & Tự cập nhật tên miền nguồn Phim/Bóng đá 24/7 (`Cloudflare Cron + KV + Self-Heal`)**) · **Trạng thái:** Đã triển khai live 100% cả Worker [`carhub-edge-domain`](edge-domain/worker.js) (`schedule: */30 * * * *`) lẫn Pages `carhub-vf5` tại **`https://car.nguyendong.cv`** (`/api/sources` **`10/10` XANH** trong `805ms`, `/api/health` **`9/9` XANH**, `/api/football` **`172` trận / `51` live**).
+- **Bộ quét & Tự chữa lành tên miền tự động (`functions/_lib/sourceScanner.ts`, `edge-domain/worker.js`, `functions/api/sources.ts`, `football.ts`, `movie.ts`, `movieSources.ts`, `health.ts`):**
+  - Quét định kỳ 30 phút/lần trên Edge Worker + tự chữa lành giữa chu kỳ (`withSourceSelfHeal`, cooldown `5p/nguồn`) khi nguồn bất kỳ gặp DNS/403/530/timeout/trang parked.
+  - Xác thực **dấu vân tay DOM/JSON + Anti-Parking** (chặn tuyệt đối trang rao bán domain Bodis/Sedo/GoDaddy & Cloudflare challenge giả HTTP 200), đọc giới hạn đầu HTML `768 KB` (`readResponseHead`) cho trang SSR nặng, tự học sẵn mirror phụ từ `canonical`/`og:url`/link nội trang (`altUrls`), chỉ ghi `CARHUB_KV` (`source_domains:v1`) khi có thay đổi hoặc tới chu kỳ `6h` heartbeat, và tự đẩy cảnh báo Telegram qua секрет Worker khi đổi domain.
+  - Phơi API đọc công khai **`GET https://car.nguyendong.cv/api/sources`** cho BMKF TV Android TV & Note 8 Box + **`POST /api/sources/scan`** (xác thực timing-safe `X-Scanner-Key` / `isTrustedAppRequest`).
 - **Né thanh bar dọc bên trái Apple CarPlay (`index.html`, `src/index.css`, `src/App.tsx`, `VideoPlayer.tsx`, `CockpitView.tsx`, `FootballView.tsx`, `TvLiveView.tsx`, `HudOverlay.tsx`, `Vf5ToolsModal.tsx`, `NoTouchPairingOverlay.tsx`):**
   - Thêm biến CSS chuẩn `--carplay-left-inset: max(env(safe-area-inset-left, 0px), var(--carplay-user-left-inset, 0px))` tính ngay trước lần vẽ đầu tiên (0ms CLS, không cộng dồn khi WebView đã có `safe-area-inset-left`).
   - Chế độ **`Tự động`** nhận diện Apple CarPlay iOS ngang (chừa `68px` ở 800×480, `74px` ở 980×552, `84px` ở 1280×720; tự về `0px` trên Desktop & điện thoại dọc); có cụm chỉnh nhanh ngay trong **Menu nhanh CarHub VF5** (`Tự động • Tắt • 56px • 72px • 88px • 104px`) và tham số URL `?leftbar=72`.
@@ -63,7 +67,8 @@
 
 ## 4. Lệnh build, kiểm thử & deploy nhanh
 ```bash
-npm run build
-npx wrangler pages deploy dist --project-name carhub-vf5 --branch main
-curl -fsS https://car.nguyendong.cv/api/health
+node --test tests/sourceScanner.test.ts
+cd edge-domain && npx wrangler deploy && cd ..
+npm run build && npx wrangler pages deploy dist --project-name carhub-vf5 --branch main
+curl -fsS https://car.nguyendong.cv/api/sources | head -c 400 && curl -fsS https://car.nguyendong.cv/api/health
 ```

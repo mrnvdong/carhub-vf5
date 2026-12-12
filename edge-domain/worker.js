@@ -1,4 +1,13 @@
+import { buildTrustedJsonHeaders, isTrustedAppRequest } from '../functions/_lib/security.ts';
+import {
+  getPublicRegistryView,
+  getSourceRegistry,
+  hasValidScannerKey,
+  runDomainScan,
+} from '../functions/_lib/sourceScanner.ts';
+
 const UPSTREAM = 'https://carhub-vf5.pages.dev';
+const SOURCES_CACHE_KEY = 'https://carhub-sources.internal/v1';
 
 // Static assets served from Cloudflare Edge cache (caches.default) instead of
 // proxying every request cross-region to pages.dev.
@@ -8,6 +17,159 @@ function getStaticCachePolicy(pathname) {
   if (pathname.startsWith('/assets/')) return { immutable: true, ttl: 31536000 };
   if (pathname === '/car-icon.svg' || pathname === '/manifest.json') return { immutable: false, ttl: 3600 };
   return null;
+}
+
+async function notifyTelegramScanDiff(env, scanRes, triggerLabel) {
+  const token = String(env?.TELEGRAM_BOT_TOKEN || '').trim();
+  const chatId = String(env?.TELEGRAM_CHAT_ID || '').trim();
+  if (!token || !chatId) return;
+
+  const { changed, recovered, degraded, registry } = scanRes;
+  if (changed.length === 0 && recovered.length === 0 && degraded.length === 0) return;
+
+  const lines = [`🛰️ <b>CarHub &amp; BMKF TV — Quét nguồn tự động</b> (${triggerLabel})`];
+  for (const c of changed) {
+    lines.push(`🔄 <b>${c.label}:</b> <code>${c.from}</code> → <code>${c.to}</code>`);
+  }
+  for (const id of recovered) {
+    const s = registry.sources[id];
+    if (s && !changed.some((c) => c.id === id)) {
+      lines.push(`✅ <b>${s.label}</b> đã hoạt động lại (<code>${s.url}</code>)`);
+    }
+  }
+  for (const id of degraded) {
+    const s = registry.sources[id];
+    if (s) {
+      lines.push(`⚠️ <b>${s.label}</b> tạm không phản hồi (<code>${s.lastError || s.status}</code>)`);
+    }
+  }
+  lines.push(
+    `📊 Trực tuyến: <b>${registry.healthyCount}/${registry.totalCount}</b> · KV &amp; API đã đồng bộ.`
+  );
+
+  try {
+    await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text: lines.join('\n'),
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+      }),
+      signal: AbortSignal.timeout(7000),
+    });
+  } catch {}
+}
+
+async function handleSourcesEndpoint(request, incomingUrl, env, ctx) {
+  const jsonHeaders = {
+    ...buildTrustedJsonHeaders(request),
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Scanner-Key',
+  };
+
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: jsonHeaders });
+  }
+
+  const isAdmin = hasValidScannerKey(request, env);
+  const action = (incomingUrl.searchParams.get('action') || '').trim().toLowerCase();
+  const isScan =
+    (request.method === 'POST' &&
+      (incomingUrl.pathname === '/api/sources/scan' || action === 'scan' || action === '')) ||
+    (request.method === 'GET' && action === 'scan' && isAdmin);
+
+  if (isScan) {
+    if (!isAdmin && !isTrustedAppRequest(request)) {
+      return new Response(JSON.stringify({ ok: false, error: 'Unauthorized scanner request' }), {
+        status: 401,
+        headers: jsonHeaders,
+      });
+    }
+    const singleRaw = (incomingUrl.searchParams.get('source') || '').trim().toLowerCase();
+    const scanRes = await runDomainScan(env, {
+      forceWrite: true,
+      ...(singleRaw ? { singleSource: singleRaw } : {}),
+    });
+    if (caches?.default) {
+      ctx.waitUntil(caches.default.delete(new Request(SOURCES_CACHE_KEY)).catch(() => {}));
+    }
+    if (scanRes.changed.length > 0) {
+      ctx.waitUntil(notifyTelegramScanDiff(env, scanRes, isAdmin ? 'Telegram/Admin' : 'CarHub'));
+    }
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        changed: scanRes.changed,
+        recovered: scanRes.recovered,
+        degraded: scanRes.degraded,
+        kvWritten: scanRes.kvWritten,
+        subrequestsUsed: scanRes.subrequestsUsed,
+        ...getPublicRegistryView(scanRes.registry),
+      }),
+      {
+        status: 200,
+        headers: { ...jsonHeaders, 'Cache-Control': 'no-store' },
+      }
+    );
+  }
+
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return new Response(JSON.stringify({ ok: false, error: 'Method not allowed' }), {
+      status: 405,
+      headers: jsonHeaders,
+    });
+  }
+
+  const cache = caches?.default;
+  const cacheKey = new Request(SOURCES_CACHE_KEY);
+  const bypass = isAdmin && incomingUrl.searchParams.get('fresh') === '1';
+
+  if (cache && !bypass) {
+    try {
+      const hit = await cache.match(cacheKey);
+      if (hit) {
+        return new Response(request.method === 'HEAD' ? null : hit.body, {
+          status: 200,
+          headers: {
+            ...jsonHeaders,
+            'Cache-Control': 'public, max-age=60, s-maxage=60',
+            'X-Cache': 'HIT',
+          },
+        });
+      }
+    } catch {}
+  }
+
+  const reg = await getSourceRegistry(env, bypass);
+  const serialized = JSON.stringify(getPublicRegistryView(reg));
+  if (cache) {
+    ctx.waitUntil(
+      cache
+        .put(
+          cacheKey,
+          new Response(serialized, {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Cache-Control': 'public, max-age=60, s-maxage=60',
+            },
+          })
+        )
+        .catch(() => {})
+    );
+  }
+
+  return new Response(request.method === 'HEAD' ? null : serialized, {
+    status: 200,
+    headers: {
+      ...jsonHeaders,
+      'Cache-Control': bypass ? 'no-store' : 'public, max-age=60, s-maxage=60',
+      'X-Cache': 'MISS',
+    },
+  });
 }
 
 async function serveStaticAsset(request, incomingUrl, policy, ctx) {
@@ -115,6 +277,13 @@ async function proxyToUpstream(request, incomingUrl) {
 export default {
   async fetch(request, env, ctx) {
     const incomingUrl = new URL(request.url);
+    if (
+      incomingUrl.pathname === '/api/sources' ||
+      incomingUrl.pathname === '/api/sources/scan'
+    ) {
+      return handleSourcesEndpoint(request, incomingUrl, env, ctx);
+    }
+
     const isReadMethod = request.method === 'GET' || request.method === 'HEAD';
     const policy = isReadMethod ? getStaticCachePolicy(incomingUrl.pathname) : null;
 
@@ -128,5 +297,15 @@ export default {
 
     // '/', '/index.html', '/sw.js', '/api/*' and non-GET requests -> clean proxy
     return proxyToUpstream(request, incomingUrl);
+  },
+
+  async scheduled(_controller, env, ctx) {
+    const scanRes = await runDomainScan(env);
+    if (caches?.default) {
+      ctx.waitUntil(caches.default.delete(new Request(SOURCES_CACHE_KEY)).catch(() => {}));
+    }
+    if (scanRes.changed.length > 0 || scanRes.recovered.length > 0 || scanRes.degraded.length > 0) {
+      await notifyTelegramScanDiff(env, scanRes, 'Cron 30m');
+    }
   },
 };

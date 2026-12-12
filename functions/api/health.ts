@@ -1,6 +1,8 @@
 // Cloudflare Pages Function: /api/health
 // Tổng hợp tình trạng sức khỏe hệ thống CarHub VF5 (KV, TTS, các nguồn Phim/TV/Báo) — Edge Cache 60s thực.
 
+import { getSourceRegistry } from '../_lib/sourceScanner';
+
 const UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
@@ -54,16 +56,22 @@ export async function onRequestGet(context: any) {
     } catch {}
   }
 
+  const reg = await getSourceRegistry(env);
+  const s = reg.sources;
+  const colaApi = (s.cola.apiUrl || 'https://api.cltvlv.com').replace(/\/+$/, '');
+  const xoicheApi = (s.xoiche.apiUrl || s.xoiche.url || 'https://xoiche.live').replace(/\/+$/, '');
+  const sutbongApi = s.sutbong.apiUrl || 'https://biz.vnres.co/api/live/livingRoom';
+
   const checks = await Promise.all([
     pingUpstream('note8-relay', 'https://music.nguyendong.cv/api/health'),
-    pingUpstream('kkphim', 'https://phimapi.com/danh-sach/phim-moi-cap-nhat-v3?page=1'),
-    pingUpstream('vsmov', 'https://vsmov.com/api/danh-sach/phim-moi-cap-nhat?page=1'),
-    pingUpstream('cobephim', 'https://cobephim.rest/'),
-    pingUpstream('nguonc', 'https://phim.nguonc.com/api/films/phim-moi-cap-nhat?page=1'),
+    pingUpstream('kkphim', `${s.kkphim.apiUrl.replace(/\/+$/, '')}/danh-sach/phim-moi-cap-nhat-v3?page=1`),
+    pingUpstream('vsmov', `${s.vsmov.apiUrl.replace(/\/+$/, '')}/danh-sach/phim-moi-cap-nhat?page=1`),
+    pingUpstream('cobephim', `${s.cobephim.webUrl.replace(/\/+$/, '')}/`),
+    pingUpstream('nguonc', `${s.nguonc.apiUrl.replace(/\/+$/, '')}/films/phim-moi-cap-nhat?page=1`),
     pingUpstream('baomoi', 'https://baomoi.com/'),
-    pingUpstream('colatv', 'https://api.cltvlv.com/api/matches'),
-    pingUpstream('xoiche', 'https://xoiche.live/api/matches/?status=live&page_size=1'),
-    pingUpstream('sutbong', 'https://biz.vnres.co/api/live/livingRoom'),
+    pingUpstream('colatv', `${colaApi}/api/matches`),
+    pingUpstream('xoiche', `${xoicheApi}/api/matches/?status=live&page_size=1`),
+    pingUpstream('sutbong', sutbongApi),
   ]);
 
   const healthyCount = checks.filter((c) => c.ok).length;
@@ -80,6 +88,13 @@ export async function onRequestGet(context: any) {
     timestamp: new Date().toISOString(),
     kvBound: Boolean(env?.CARHUB_KV),
     ttsProvider,
+    domainScanner: {
+      updatedAt: reg.updatedAt,
+      lastScanAt: reg.lastScanAt,
+      healthyCount: reg.healthyCount,
+      totalCount: reg.totalCount,
+      recentChanges: (reg.recentChanges || []).slice(0, 5),
+    },
     upstreams: checks,
   };
 

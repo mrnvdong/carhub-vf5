@@ -5,3 +5,10 @@ workers_dev = false
 routes = [
   { pattern = "car.nguyendong.cv", custom_domain = true }
 ]
+
+[[kv_namespaces]]
+binding = "CARHUB_KV"
+id = "599ef998d13140c2b85552e48c5b9b60"
+
+[triggers]
+crons = ["*/30 * * * *"]

@@ -1,0 +1,1180 @@
+// Unified Movie & Football Domain Registry + Anti-Parking Auto-Scanner + Runtime Self-Healing Engine
+// Shared across:
+//   - Cloudflare Worker `carhub-edge-domain` (Cron Trigger + GET /api/sources + POST /api/sources/scan)
+//   - Cloudflare Pages Functions (/api/movie, /api/football, /api/health)
+//   - BMKF TV Android TV App + Note 8 HomeServer (@bmkaibot /domains & /scan_domains)
+
+import { isSafePublicHttpUrl, readTextLimited, safeFetchExternal } from './security.ts';
+
+export type ManagedSourceId =
+  | 'kkphim'
+  | 'vsmov'
+  | 'cobephim'
+  | 'nguonc'
+  | 'khophim'
+  | 'cola'
+  | 'xoiche'
+  | 'gavang'
+  | 'xoilac'
+  | 'sutbong';
+
+export interface SourceEntry {
+  id: ManagedSourceId;
+  kind: 'movie' | 'football';
+  label: string;
+  url: string;
+  webUrl: string;
+  apiUrl: string;
+  healthy: boolean;
+  status: number;
+  latencyMs: number;
+  checkedAt: number;
+  altUrls?: string[];
+  lastError?: string;
+}
+
+export interface DomainChangeEvent {
+  id: ManagedSourceId;
+  label: string;
+  from: string;
+  to: string;
+  at: number;
+}
+
+export interface SourceRegistryDoc {
+  version: number;
+  updatedAt: number;
+  lastScanAt: number;
+  lastScanMs: number;
+  healthyCount: number;
+  totalCount: number;
+  recentChanges: DomainChangeEvent[];
+  sources: Record<ManagedSourceId, SourceEntry>;
+}
+
+export interface ScanResult {
+  registry: SourceRegistryDoc;
+  changed: DomainChangeEvent[];
+  recovered: ManagedSourceId[];
+  degraded: ManagedSourceId[];
+  kvWritten: boolean;
+  subrequestsUsed: number;
+}
+
+export const SOURCE_REGISTRY_KV_KEY = 'source_domains:v1';
+const MEMORY_CACHE_TTL_MS = 60_000;
+const HEARTBEAT_KV_WRITE_MS = 6 * 3600 * 1000;
+const SELF_HEAL_COOLDOWN_MS = 5 * 60 * 1000;
+const MAX_SUBREQUESTS_BUDGET = 40;
+const PROBE_UA =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+interface ProbeBudget {
+  used: number;
+  limit: number;
+}
+
+interface SourceCandidateSpec {
+  id: ManagedSourceId;
+  kind: 'movie' | 'football';
+  label: string;
+  defaultUrl: string;
+  defaultWebUrl: string;
+  defaultApiUrl: string;
+  probePath: string;
+  acceptHeader: string;
+  candidates: string[];
+  hintRegex?: RegExp;
+  verify: (
+    text: string,
+    finalUrl: string,
+    extraHeaders?: Record<string, string>
+  ) => {
+    ok: boolean;
+    url?: string;
+    webUrl?: string;
+    apiUrl?: string;
+    reason?: string;
+  };
+}
+
+const SKIP_HINT_HOST_PREFIX = /^(?:cdn|static|img|imgts|media|assets|pull|live|ws|wss)\./i;
+
+const PARKING_AND_BLOCK_PATTERNS: RegExp[] = [
+  /cf-browser-verification|challenge-platform|just a moment\.\.\.|attention required!\s*\|\s*cloudflare/i,
+  /<title[^>]*>\s*cloudflare\s*\|\s*error/i,
+  /error code:\s*5\d{2}/i,
+  /find the best information|bodis\.com|parkingcrew|sedoparking|hugedomains|afternic|dan\.com/i,
+  /domain is for sale|buy this domain|is available for purchase|this domain may be for sale|parking-lander/i,
+  /godaddy\.com\/domainsearch|namecheap\.com\/domains/i,
+];
+
+export function isParkedOrBlockedHtml(body: string): boolean {
+  const sample = body.slice(0, 24_000);
+  if (PARKING_AND_BLOCK_PATTERNS.some((re) => re.test(sample))) {
+    return true;
+  }
+  // Minimal white-label Bodis parking template: <html lang="english" data-theme="dark"> with generic domain <title>
+  if (/data-theme="dark"[\s\S]{0,400}<title>[a-z0-9.-]+\.[a-z]{2,10}<\/title>/i.test(sample) && body.length < 45_000) {
+    if (!sample.includes('__next_f') && !sample.includes('match-')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function extractBrandHintsFromHtml(
+  html: string,
+  baseOrigin: string,
+  hintRegex?: RegExp
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>([baseOrigin]);
+  const pushOrigin = (raw: string) => {
+    try {
+      const resolved = new URL(raw, baseOrigin);
+      if (resolved.protocol !== 'https:' && resolved.protocol !== 'http:') return;
+      const host = resolved.hostname.toLowerCase();
+      if (SKIP_HINT_HOST_PREFIX.test(host)) return;
+      if (hintRegex && !hintRegex.test(host)) return;
+      const origin = `${resolved.protocol}//${resolved.host}`;
+      if (!seen.has(origin) && isSafePublicHttpUrl(origin)) {
+        seen.add(origin);
+        out.push(origin);
+      }
+    } catch {}
+  };
+
+  const canon = html.match(/<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)["']/i)?.[1];
+  if (canon) pushOrigin(canon);
+  const og = html.match(/<meta[^>]+property=["']og:url["'][^>]+content=["']([^"']+)["']/i)?.[1];
+  if (og) pushOrigin(og);
+
+  if (hintRegex) {
+    const matches = html.slice(0, 120_000).match(/https?:\/\/[a-z0-9.-]{4,80}/gi) || [];
+    for (const u of matches) {
+      pushOrigin(u);
+      if (out.length >= 6) break;
+    }
+  }
+  return out;
+}
+
+function normalizeOriginUrl(raw: string): string {
+  try {
+    const u = new URL(raw.trim());
+    return `${u.protocol}//${u.host}`;
+  } catch {
+    return raw.trim().replace(/\/+$/, '');
+  }
+}
+
+function normalizeApiSuffixUrl(raw: string, apiSuffix = '/api'): string {
+  try {
+    const u = new URL(raw.trim());
+    const cleanPath = u.pathname.replace(/\/+$/, '');
+    if (cleanPath === apiSuffix || cleanPath.endsWith(apiSuffix)) {
+      return `${u.protocol}//${u.host}${cleanPath}`;
+    }
+    return `${u.protocol}//${u.host}${apiSuffix}`;
+  } catch {
+    return raw.trim().replace(/\/+$/, '');
+  }
+}
+
+function extractMetaOrJsRedirect(html: string, currentUrl: string): string | null {
+  if (html.length > 20_000) return null;
+  const metaMatch = html.match(
+    /<meta[^>]+http-equiv=["']refresh["'][^>]+content=["'][^"']*url\s*=\s*([^"'\s>]+)/i
+  )?.[1];
+  if (metaMatch) {
+    try {
+      const next = new URL(metaMatch.trim(), currentUrl).toString();
+      if (isSafePublicHttpUrl(next) && next !== currentUrl) return next;
+    } catch {}
+  }
+  const jsMatch = html.match(
+    /window\.location(?:\.href)?\s*=\s*["'](https?:\/\/[^"']+)["']|location\.replace\(\s*["'](https?:\/\/[^"']+)["']\s*\)/i
+  );
+  const target = jsMatch?.[1] || jsMatch?.[2];
+  if (target && isSafePublicHttpUrl(target) && target !== currentUrl) {
+    return target;
+  }
+  return null;
+}
+
+const SOURCE_SPECS: SourceCandidateSpec[] = [
+  {
+    id: 'kkphim',
+    kind: 'movie',
+    label: 'KKPhim',
+    defaultUrl: 'https://phimapi.com',
+    defaultWebUrl: 'https://kkphim.vip',
+    defaultApiUrl: 'https://phimapi.com',
+    probePath: '/danh-sach/phim-moi-cap-nhat-v3?page=1',
+    acceptHeader: 'application/json',
+    candidates: [
+      'https://phimapi.com',
+      'https://phimapi.net',
+      'https://phimapi.org',
+      'https://phimapi.tv',
+    ],
+    verify: (text, finalUrl) => {
+      try {
+        const json = JSON.parse(text);
+        const items = Array.isArray(json?.items) ? json.items : [];
+        if (items.length > 0 && (json?.status === true || json?.pagination)) {
+          const origin = normalizeOriginUrl(finalUrl);
+          return { ok: true, url: origin, webUrl: origin, apiUrl: origin };
+        }
+      } catch {}
+      return { ok: false, reason: 'invalid_kkphim_json' };
+    },
+  },
+  {
+    id: 'vsmov',
+    kind: 'movie',
+    label: 'VSMov',
+    defaultUrl: 'https://vsmov.com/api',
+    defaultWebUrl: 'https://vsmov.com',
+    defaultApiUrl: 'https://vsmov.com/api',
+    probePath: '/danh-sach/phim-moi-cap-nhat?page=1',
+    acceptHeader: 'application/json',
+    candidates: [
+      'https://vsmov.com/api',
+      'https://vsmov.net/api',
+      'https://vsmov.tv/api',
+      'https://vsmov.co/api',
+      'https://vsmov.rest/api',
+      'https://vsmov.live/api',
+    ],
+    verify: (text, finalUrl) => {
+      try {
+        const json = JSON.parse(text);
+        const items = Array.isArray(json?.items) ? json.items : Array.isArray(json?.data?.items) ? json.data.items : [];
+        if (items.length > 0) {
+          const web = normalizeOriginUrl(finalUrl);
+          const api = normalizeApiSuffixUrl(finalUrl, '/api');
+          return { ok: true, url: api, webUrl: web, apiUrl: api };
+        }
+      } catch {}
+      return { ok: false, reason: 'invalid_vsmov_json' };
+    },
+  },
+  {
+    id: 'cobephim',
+    kind: 'movie',
+    label: 'CoBePhim',
+    defaultUrl: 'https://cobephim.rest',
+    defaultWebUrl: 'https://cobephim.rest',
+    defaultApiUrl: 'https://egluy2hhb21vaw5ndw9pbmhl.darkbytes.xyz/api/v1',
+    probePath: '/',
+    acceptHeader: 'text/html,application/xhtml+xml,*/*;q=0.8',
+    candidates: [
+      'https://cobephim.rest',
+      'https://cobephim.live',
+      'https://cobephim.net',
+      'https://cobephim.tv',
+      'https://cobephim.com',
+      'https://cobephim.co',
+      'https://cobephim.pro',
+      'https://cobephim.vip',
+      'https://cobephim.top',
+      'https://cobephim.club',
+      'https://cobephim.org',
+      'https://cobephim.xyz',
+      'https://cobephim.cc',
+      'https://cobephim.online',
+      'https://cobephim.site',
+      'https://cobephim.me',
+      'https://cobephim.one',
+      'https://cobephim.icu',
+    ],
+    hintRegex: /^cobephim[a-z0-9-]*\.[a-z]{2,10}$/i,
+    verify: (text, finalUrl) => {
+      if (isParkedOrBlockedHtml(text)) return { ok: false, reason: 'parked_or_blocked' };
+      const hasFingerprint =
+        text.includes('__next_f') &&
+        (/cobephim/i.test(text) || text.includes('/the-loai/') || text.includes('/phim/'));
+      if (!hasFingerprint) return { ok: false, reason: 'missing_cobephim_fingerprint' };
+      const origin = normalizeOriginUrl(finalUrl);
+      const apiHint = text.match(/https:\/\/[a-z0-9.-]+\.darkbytes\.xyz\/api\/v1/i)?.[0];
+      return {
+        ok: true,
+        url: origin,
+        webUrl: origin,
+        ...(apiHint && isSafePublicHttpUrl(apiHint) ? { apiUrl: apiHint } : {}),
+      };
+    },
+  },
+  {
+    id: 'nguonc',
+    kind: 'movie',
+    label: 'NguonC',
+    defaultUrl: 'https://phim.nguonc.com/api',
+    defaultWebUrl: 'https://phim.nguonc.com',
+    defaultApiUrl: 'https://phim.nguonc.com/api',
+    probePath: '/films/phim-moi-cap-nhat?page=1',
+    acceptHeader: 'application/json',
+    candidates: [
+      'https://phim.nguonc.com/api',
+      'https://nguonc.com/api',
+      'https://phim.nguonc.tv/api',
+      'https://phim.nguonc.net/api',
+      'https://phim.nguonc.co/api',
+      'https://phim.nguonc.rest/api',
+    ],
+    verify: (text, finalUrl) => {
+      try {
+        const json = JSON.parse(text);
+        const items = Array.isArray(json?.items) ? json.items : [];
+        if ((json?.status === 'success' || items.length > 0) && items.length > 0) {
+          const web = normalizeOriginUrl(finalUrl);
+          const api = normalizeApiSuffixUrl(finalUrl, '/api');
+          return { ok: true, url: api, webUrl: web, apiUrl: api };
+        }
+      } catch {}
+      return { ok: false, reason: 'invalid_nguonc_json' };
+    },
+  },
+  {
+    id: 'khophim',
+    kind: 'movie',
+    label: 'KhoPhim',
+    defaultUrl: 'https://khophim.top',
+    defaultWebUrl: 'https://khophim.top',
+    defaultApiUrl: 'https://kp.streamhub.solutions/publisher',
+    probePath: '/',
+    acceptHeader: 'text/html,application/xhtml+xml,*/*;q=0.8',
+    candidates: [
+      'https://khophim.top',
+      'https://khophim.tv',
+      'https://khophim.net',
+      'https://khophim.com',
+      'https://khophim.co',
+      'https://khophim.rest',
+      'https://khophim.club',
+      'https://khophim.vip',
+      'https://khophim.pro',
+      'https://khophim.live',
+    ],
+    hintRegex: /^khophim[a-z0-9-]*\.[a-z]{2,10}$/i,
+    verify: (text, finalUrl) => {
+      if (isParkedOrBlockedHtml(text)) return { ok: false, reason: 'parked_or_blocked' };
+      const hasFingerprint =
+        text.length > 4000 &&
+        (/khophim/i.test(text) || /\/phim\//i.test(text) || /__next_f|danh-muc/i.test(text));
+      if (!hasFingerprint) return { ok: false, reason: 'missing_khophim_fingerprint' };
+      const origin = normalizeOriginUrl(finalUrl);
+      return { ok: true, url: origin, webUrl: origin };
+    },
+  },
+  {
+    id: 'cola',
+    kind: 'football',
+    label: 'Cola TV',
+    defaultUrl: 'https://colatvwsi.cc',
+    defaultWebUrl: 'https://colatvwsi.cc',
+    defaultApiUrl: 'https://api.cltvlv.com',
+    probePath: '/',
+    acceptHeader: 'text/html,application/xhtml+xml,*/*;q=0.8',
+    candidates: [
+      'https://colatvwsi.cc',
+      'https://colatv14.com',
+      'https://colatv.agency',
+      'https://colatv.academy',
+      'https://cola-tv.cam',
+      'https://colatv88.live',
+      'https://colatv111.live',
+      'https://colatv112.live',
+      'https://colatv113.live',
+      'https://colatv114.live',
+      'https://colatv115.live',
+      'https://colatv.live',
+      'https://colatv.tv',
+      'https://colatv68.live',
+    ],
+    hintRegex: /^colatv[a-z0-9-]*\.[a-z]{2,10}$/i,
+    verify: (text, finalUrl) => {
+      if (isParkedOrBlockedHtml(text)) return { ok: false, reason: 'parked_or_blocked' };
+      const hasFingerprint =
+        text.length > 4000 &&
+        /(?:colatv|cola tv)/i.test(text) &&
+        /(?:trực tiếp bóng đá|lịch thi đấu|cdn\.colatv|cdn\.admincltv|wp-content)/i.test(text);
+      if (!hasFingerprint) return { ok: false, reason: 'missing_cola_fingerprint' };
+      const origin = normalizeOriginUrl(finalUrl);
+      return { ok: true, url: origin, webUrl: origin };
+    },
+  },
+  {
+    id: 'xoiche',
+    kind: 'football',
+    label: 'Xôi Chè',
+    defaultUrl: 'https://xoiche.live',
+    defaultWebUrl: 'https://xoiche.live',
+    defaultApiUrl: 'https://xoiche.live',
+    probePath: '/api/matches/?status=live&page_size=2',
+    acceptHeader: 'application/json',
+    candidates: [
+      'https://xoiche.live',
+      'https://xoiche.tv',
+      'https://xoiche.net',
+      'https://xoiche.club',
+      'https://xoiche.com',
+      'https://xoiche.co',
+      'https://xoiche.vip',
+      'https://xoiche.pro',
+      'https://xoiche.rest',
+    ],
+    verify: (text, finalUrl) => {
+      try {
+        const json = JSON.parse(text);
+        if (Array.isArray(json?.results) && typeof json?.count === 'number') {
+          const origin = normalizeOriginUrl(finalUrl);
+          return { ok: true, url: origin, webUrl: origin, apiUrl: origin };
+        }
+      } catch {}
+      return { ok: false, reason: 'invalid_xoiche_json' };
+    },
+  },
+  {
+    id: 'gavang',
+    kind: 'football',
+    label: 'Gà Vàng',
+    defaultUrl: 'https://gavango.com',
+    defaultWebUrl: 'https://gavango.com',
+    defaultApiUrl: 'https://gavango.com',
+    probePath: '/',
+    acceptHeader: 'text/html,application/xhtml+xml,*/*;q=0.8',
+    candidates: [
+      'https://gavango.com',
+      'https://gavangtv2026b.com',
+      'https://gavang69.com',
+      'https://gavang.tv',
+      'https://gavang.live',
+      'https://gavangtv.com',
+      'https://gavangtv.live',
+      'https://gavang68.com',
+      'https://gavang79.com',
+      'https://gavang88.com',
+      'https://gavang99.com',
+      'https://gavanglink.com',
+      'https://gavang.co',
+    ],
+    hintRegex: /^gavang[a-z0-9-]*\.[a-z]{2,10}$/i,
+    verify: (text, finalUrl) => {
+      if (isParkedOrBlockedHtml(text)) return { ok: false, reason: 'parked_or_blocked' };
+      const hasFingerprint =
+        text.includes('match-card') ||
+        text.includes('bals-home-team-name') ||
+        text.includes('baRuntimeStreams') ||
+        (/gà vàng|gavang/i.test(text) && text.includes('/truc-tiep/'));
+      if (!hasFingerprint) return { ok: false, reason: 'missing_gavang_fingerprint' };
+      const origin = normalizeOriginUrl(finalUrl);
+      return { ok: true, url: origin, webUrl: origin, apiUrl: origin };
+    },
+  },
+  {
+    id: 'xoilac',
+    kind: 'football',
+    label: 'Xôi Lạc',
+    defaultUrl: 'https://xoilaczlz.co',
+    defaultWebUrl: 'https://xoilaczlz.co',
+    defaultApiUrl: 'https://xoilaczlz.co',
+    probePath: '/',
+    acceptHeader: 'text/html,application/xhtml+xml,*/*;q=0.8',
+    candidates: [
+      'https://xoilaczlz.co',
+      'https://xoilaczzs.mobi',
+      'https://xoilacz.ca',
+      'https://xoilacz.co',
+      'https://xoilac.tv',
+      'https://xoilac1.tv',
+      'https://xoilac7.tv',
+      'https://xoilac8.tv',
+      'https://xoilac68.tv',
+      'https://xoilactv.com',
+      'https://xoilac.live',
+      'https://xoilac.cc',
+    ],
+    hintRegex: /^xoilac[a-z0-9-]*\.[a-z]{2,10}$/i,
+    verify: (text, finalUrl) => {
+      if (isParkedOrBlockedHtml(text)) return { ok: false, reason: 'parked_or_blocked' };
+      const hasFingerprint =
+        text.includes('grid-matches__item-match') ||
+        text.includes('grid-match__team--home-name') ||
+        (/xôi lạc|xoilac/i.test(text) && text.includes('/truc-tiep/'));
+      if (!hasFingerprint) return { ok: false, reason: 'missing_xoilac_fingerprint' };
+      const origin = normalizeOriginUrl(finalUrl);
+      return { ok: true, url: origin, webUrl: origin, apiUrl: origin };
+    },
+  },
+  {
+    id: 'sutbong',
+    kind: 'football',
+    label: 'Sút Bóng',
+    defaultUrl: 'https://sutbongtv.tv',
+    defaultWebUrl: 'https://sutbongtv.tv',
+    defaultApiUrl: 'https://biz.vnres.co/api/live/livingRoom',
+    probePath: '/',
+    acceptHeader: 'text/html,application/xhtml+xml,*/*;q=0.8',
+    candidates: [
+      'https://sutbongtv.tv',
+      'https://sutbongtv.ai',
+      'https://sutbong.tv',
+      'https://sutbongtv.live',
+      'https://sutbongtv.net',
+      'https://sutbongtv.vip',
+      'https://sutbong.live',
+      'https://sutbong.net',
+      'https://sutbong.co',
+    ],
+    hintRegex: /^sutbong[a-z0-9-]*\.[a-z]{2,10}$/i,
+    verify: (text, finalUrl) => {
+      if (isParkedOrBlockedHtml(text)) return { ok: false, reason: 'parked_or_blocked' };
+      const hasFingerprint =
+        /<div\s+class="match-item\s/i.test(text) ||
+        text.includes('blv-item-scl') ||
+        (/sport-id=/i.test(text) && text.includes('/truc-tiep/')) ||
+        (/sút bóng|sutbong/i.test(text) && text.includes('/truc-tiep/'));
+      if (!hasFingerprint) return { ok: false, reason: 'missing_sutbong_fingerprint' };
+      const origin = normalizeOriginUrl(finalUrl);
+      return { ok: true, url: origin, webUrl: origin };
+    },
+  },
+];
+
+const SPEC_MAP: Record<ManagedSourceId, SourceCandidateSpec> = Object.fromEntries(
+  SOURCE_SPECS.map((s) => [s.id, s])
+) as Record<ManagedSourceId, SourceCandidateSpec>;
+
+export function buildDefaultRegistry(): SourceRegistryDoc {
+  const now = Date.now();
+  const sources = {} as Record<ManagedSourceId, SourceEntry>;
+  for (const spec of SOURCE_SPECS) {
+    sources[spec.id] = {
+      id: spec.id,
+      kind: spec.kind,
+      label: spec.label,
+      url: spec.defaultUrl,
+      webUrl: spec.defaultWebUrl,
+      apiUrl: spec.defaultApiUrl,
+      healthy: true,
+      status: 200,
+      latencyMs: 0,
+      checkedAt: 0,
+      altUrls: [],
+    };
+  }
+  return {
+    version: 1,
+    updatedAt: now,
+    lastScanAt: 0,
+    lastScanMs: 0,
+    healthyCount: SOURCE_SPECS.length,
+    totalCount: SOURCE_SPECS.length,
+    recentChanges: [],
+    sources,
+  };
+}
+
+export function mergeRegistryWithDefaults(raw: unknown): SourceRegistryDoc {
+  const base = buildDefaultRegistry();
+  if (!raw || typeof raw !== 'object') return base;
+  const obj = raw as Record<string, any>;
+  if (typeof obj.updatedAt === 'number') base.updatedAt = obj.updatedAt;
+  if (typeof obj.lastScanAt === 'number') base.lastScanAt = obj.lastScanAt;
+  if (typeof obj.lastScanMs === 'number') base.lastScanMs = obj.lastScanMs;
+  if (Array.isArray(obj.recentChanges)) {
+    base.recentChanges = obj.recentChanges.slice(0, 20);
+  }
+  if (obj.sources && typeof obj.sources === 'object') {
+    for (const spec of SOURCE_SPECS) {
+      const saved = obj.sources[spec.id];
+      if (!saved || typeof saved !== 'object') continue;
+      base.sources[spec.id] = {
+        ...base.sources[spec.id],
+        url:
+          typeof saved.url === 'string' && isSafePublicHttpUrl(saved.url)
+            ? saved.url
+            : base.sources[spec.id].url,
+        webUrl:
+          typeof saved.webUrl === 'string' && isSafePublicHttpUrl(saved.webUrl)
+            ? saved.webUrl
+            : base.sources[spec.id].webUrl,
+        apiUrl:
+          typeof saved.apiUrl === 'string' && isSafePublicHttpUrl(saved.apiUrl)
+            ? saved.apiUrl
+            : base.sources[spec.id].apiUrl,
+        healthy: typeof saved.healthy === 'boolean' ? saved.healthy : true,
+        status: typeof saved.status === 'number' ? saved.status : 200,
+        latencyMs: typeof saved.latencyMs === 'number' ? saved.latencyMs : 0,
+        checkedAt: typeof saved.checkedAt === 'number' ? saved.checkedAt : 0,
+        altUrls: Array.isArray(saved.altUrls)
+          ? saved.altUrls.filter((u: unknown) => typeof u === 'string' && isSafePublicHttpUrl(u)).slice(0, 8)
+          : [],
+        ...(typeof saved.lastError === 'string' ? { lastError: saved.lastError } : {}),
+      };
+    }
+  }
+  const all = Object.values(base.sources);
+  base.healthyCount = all.filter((s) => s.healthy).length;
+  base.totalCount = all.length;
+  return base;
+}
+
+// Per-isolate read cache (saves KV read quota + keeps latency <1ms)
+let memRegistry: SourceRegistryDoc | null = null;
+let memFetchedAt = 0;
+const lastSelfHealAt = new Map<string, number>();
+
+export async function getSourceRegistry(env: any, forceFresh = false): Promise<SourceRegistryDoc> {
+  const now = Date.now();
+  if (!forceFresh && memRegistry && now - memFetchedAt < MEMORY_CACHE_TTL_MS) {
+    return memRegistry;
+  }
+  let parsed: unknown = null;
+  if (env?.CARHUB_KV) {
+    try {
+      const raw = await env.CARHUB_KV.get(SOURCE_REGISTRY_KV_KEY);
+      if (raw) parsed = JSON.parse(raw);
+    } catch {}
+  }
+  const merged = mergeRegistryWithDefaults(parsed);
+  memRegistry = merged;
+  memFetchedAt = now;
+  return merged;
+}
+
+export function invalidateRegistryCache(): void {
+  memRegistry = null;
+  memFetchedAt = 0;
+}
+
+function buildProbeTargetUrl(candidateBase: string, spec: SourceCandidateSpec): string {
+  const clean = candidateBase.trim().replace(/\/+$/, '');
+  if (spec.probePath === '/') return `${clean}/`;
+  // Avoid double `/api/api/...` when base already includes `/api`
+  const apiBase =
+    spec.id === 'vsmov' || spec.id === 'nguonc'
+      ? normalizeApiSuffixUrl(clean, '/api')
+      : clean;
+  return `${apiBase}${spec.probePath}`;
+}
+
+interface ProbeOutcome {
+  ok: boolean;
+  status: number;
+  latencyMs: number;
+  url?: string;
+  webUrl?: string;
+  apiUrl?: string;
+  altUrls: string[];
+  error?: string;
+}
+
+async function readResponseHead(
+  response: Response,
+  maxBytes: number
+): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+  const body = response.body;
+  if (!body) return { ok: true, text: '' };
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let totalBytes = 0;
+  let text = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      const remaining = maxBytes - totalBytes;
+      if (value.byteLength >= remaining) {
+        text += decoder.decode(value.subarray(0, remaining), { stream: false });
+        try {
+          await reader.cancel();
+        } catch {}
+        return { ok: true, text };
+      }
+      totalBytes += value.byteLength;
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+    return { ok: true, text };
+  } catch {
+    return { ok: false, error: 'stream_read_error' };
+  }
+}
+
+async function probeSourceCandidate(
+  spec: SourceCandidateSpec,
+  candidateBase: string,
+  budget: ProbeBudget,
+  timeoutMs = 4500
+): Promise<ProbeOutcome> {
+  if (budget.used >= budget.limit) {
+    return { ok: false, status: 0, latencyMs: 0, altUrls: [], error: 'budget_exhausted' };
+  }
+  let targetUrl = buildProbeTargetUrl(candidateBase, spec);
+  if (!isSafePublicHttpUrl(targetUrl)) {
+    return { ok: false, status: 0, latencyMs: 0, altUrls: [], error: 'unsafe_url' };
+  }
+
+  const t0 = Date.now();
+  let lastStatus = 0;
+  try {
+    for (let hop = 0; hop < 2; hop++) {
+      if (budget.used >= budget.limit) {
+        return {
+          ok: false,
+          status: lastStatus,
+          latencyMs: Date.now() - t0,
+          altUrls: [],
+          error: 'budget_exhausted',
+        };
+      }
+      budget.used += 1;
+      const { response, finalUrl } = await safeFetchExternal(
+        targetUrl,
+        {
+          headers: {
+            'User-Agent': PROBE_UA,
+            Accept: spec.acceptHeader,
+          },
+          signal: AbortSignal.timeout(timeoutMs),
+        },
+        4
+      );
+      lastStatus = response.status;
+      if (!response.ok) {
+        try {
+          await response.body?.cancel();
+        } catch {}
+        return {
+          ok: false,
+          status: response.status,
+          latencyMs: Date.now() - t0,
+          altUrls: [],
+          error: `HTTP ${response.status}`,
+        };
+      }
+
+      const maxBytes = spec.acceptHeader.includes('json') ? 384 * 1024 : 768 * 1024;
+      const read = spec.acceptHeader.includes('json')
+        ? await readTextLimited(response, maxBytes)
+        : await readResponseHead(response, maxBytes);
+      if (!read.ok) {
+        return {
+          ok: false,
+          status: response.status,
+          latencyMs: Date.now() - t0,
+          altUrls: [],
+          error: read.error,
+        };
+      }
+
+      const redirectNext = extractMetaOrJsRedirect(read.text, finalUrl || targetUrl);
+      if (redirectNext && hop === 0) {
+        targetUrl = redirectNext;
+        continue;
+      }
+
+      const verified = spec.verify(read.text, finalUrl || targetUrl);
+      if (!verified.ok) {
+        return {
+          ok: false,
+          status: response.status,
+          latencyMs: Date.now() - t0,
+          altUrls: [],
+          error: verified.reason || 'verification_failed',
+        };
+      }
+
+      const resolvedOrigin = normalizeOriginUrl(verified.webUrl || verified.url || finalUrl || targetUrl);
+      const hints = spec.acceptHeader.includes('html')
+        ? extractBrandHintsFromHtml(read.text, resolvedOrigin, spec.hintRegex)
+        : [];
+
+      return {
+        ok: true,
+        status: response.status,
+        latencyMs: Date.now() - t0,
+        url: verified.url || resolvedOrigin,
+        webUrl: verified.webUrl || resolvedOrigin,
+        apiUrl: verified.apiUrl,
+        altUrls: hints,
+      };
+    }
+  } catch (err: any) {
+    return {
+      ok: false,
+      status: lastStatus,
+      latencyMs: Date.now() - t0,
+      altUrls: [],
+      error: err?.name === 'TimeoutError' || err?.name === 'AbortError' ? 'timeout' : err?.message || 'network_error',
+    };
+  }
+
+  return {
+    ok: false,
+    status: lastStatus,
+    latencyMs: Date.now() - t0,
+    altUrls: [],
+    error: 'redirect_limit',
+  };
+}
+
+function buildOrderedCandidateQueue(spec: SourceCandidateSpec, current: SourceEntry): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (u?: string) => {
+    if (!u || !isSafePublicHttpUrl(u)) return;
+    const key = u.trim().replace(/\/+$/, '').toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(u.trim().replace(/\/+$/, ''));
+    }
+  };
+  push(current.url);
+  for (const h of current.altUrls || []) push(h);
+  for (const c of spec.candidates) push(c);
+  return out;
+}
+
+function sameStringArray(a: string[] = [], b: string[] = []): boolean {
+  return a.length === b.length && a.every((v, idx) => v === b[idx]);
+}
+
+/** Verify supplementary API endpoints (Cola JSON API & Sút Bóng livingRoom) once per scan. */
+async function probeSupplementaryFootballApis(
+  nextSources: Record<ManagedSourceId, SourceEntry>,
+  budget: ProbeBudget
+): Promise<void> {
+  if (budget.used + 2 > budget.limit) return;
+  const colaEntry = nextSources.cola;
+  const sbEntry = nextSources.sutbong;
+  const colaDomain = (() => {
+    try {
+      return new URL(colaEntry.webUrl || colaEntry.url).hostname;
+    } catch {
+      return 'colatvwsi.cc';
+    }
+  })();
+
+  budget.used += 2;
+  const [colaRes, sbRes] = await Promise.allSettled([
+    safeFetchExternal(
+      `${(colaEntry.apiUrl || 'https://api.cltvlv.com').replace(/\/+$/, '')}/api/matches`,
+      {
+        headers: {
+          'User-Agent': PROBE_UA,
+          'X-Domain': colaDomain,
+          Referer: `https://${colaDomain}/`,
+          Origin: `https://${colaDomain}`,
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(4500),
+      },
+      2
+    ).then(async ({ response }) => {
+      if (!response.ok) return false;
+      const r = await readTextLimited(response, 512 * 1024);
+      if (!r.ok) return false;
+      const j = JSON.parse(r.text);
+      return Boolean(j?.code === '0000' || (j?.data && typeof j.data === 'object'));
+    }),
+    safeFetchExternal(
+      sbEntry.apiUrl || 'https://biz.vnres.co/api/live/livingRoom',
+      {
+        headers: {
+          'User-Agent': PROBE_UA,
+          Referer: `${(sbEntry.webUrl || sbEntry.url).replace(/\/+$/, '')}/`,
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(4500),
+      },
+      2
+    ).then(async ({ response }) => {
+      if (!response.ok) return false;
+      const r = await readTextLimited(response, 512 * 1024);
+      if (!r.ok) return false;
+      const j = JSON.parse(r.text);
+      return Array.isArray(j) || Array.isArray(j?.data);
+    }),
+  ]);
+
+  if (colaRes.status !== 'fulfilled' || !colaRes.value) {
+    colaEntry.lastError = colaEntry.lastError || 'cola_api_unhealthy';
+  }
+  if (sbRes.status !== 'fulfilled' || !sbRes.value) {
+    sbEntry.lastError = sbEntry.lastError || 'sutbong_living_api_unhealthy';
+  }
+}
+
+/**
+ * Quét toàn bộ 10 nguồn Phim & Bóng đá (chống trang parked/lừa đảo), tự dò mirror mới khi nguồn cũ chết,
+ * trích xuất sẵn hint tên miền phụ phòng ngừa, và chỉ ghi KV khi có thay đổi hoặc tới chu kỳ heartbeat.
+ */
+export async function runDomainScan(
+  env: any,
+  options: { forceWrite?: boolean; singleSource?: ManagedSourceId } = {}
+): Promise<ScanResult> {
+  const startedAt = Date.now();
+  const prev = await getSourceRegistry(env, true);
+  const budget: ProbeBudget = { used: 0, limit: MAX_SUBREQUESTS_BUDGET };
+
+  const targetSpecs = options.singleSource
+    ? SOURCE_SPECS.filter((s) => s.id === options.singleSource)
+    : SOURCE_SPECS;
+
+  const nextSources: Record<ManagedSourceId, SourceEntry> = { ...prev.sources };
+  const changed: DomainChangeEvent[] = [];
+  const recovered: ManagedSourceId[] = [];
+  const degraded: ManagedSourceId[] = [];
+  let structuralDiff = false;
+
+  // Phase 1: Check all primary endpoints in parallel (<=10 subrequests total)
+  const primaryOutcomes = await Promise.all(
+    targetSpecs.map(async (spec) => {
+      const current = prev.sources[spec.id];
+      const res = await probeSourceCandidate(spec, current.url, budget, 4500);
+      return { spec, current, res };
+    })
+  );
+
+  // Phase 2: For any failed primary, walk ordered backup/candidate mirrors inside remaining budget
+  for (const { spec, current, res } of primaryOutcomes) {
+    let best = res;
+    if (!best.ok) {
+      const candidates = buildOrderedCandidateQueue(spec, current).slice(1);
+      for (let i = 0; i < candidates.length && budget.used < budget.limit; i += 2) {
+        const batch = candidates.slice(i, i + 2);
+        const results = await Promise.all(
+          batch.map((c) => probeSourceCandidate(spec, c, budget, 4000))
+        );
+        const hit = results.find((r) => r.ok);
+        if (hit) {
+          best = hit;
+          break;
+        }
+        best = results[results.length - 1] || best;
+      }
+    }
+
+    const now = Date.now();
+    if (best.ok && best.url) {
+      const mergedAlts = Array.from(
+        new Set([...(best.altUrls || []), ...(current.altUrls || [])])
+      )
+        .filter((u) => normalizeOriginUrl(u) !== normalizeOriginUrl(best.url!))
+        .slice(0, 6);
+
+      if (best.url !== current.url) {
+        const ev: DomainChangeEvent = {
+          id: spec.id,
+          label: spec.label,
+          from: current.url,
+          to: best.url,
+          at: now,
+        };
+        changed.push(ev);
+        structuralDiff = true;
+      }
+      if (!current.healthy) {
+        recovered.push(spec.id);
+        structuralDiff = true;
+      }
+      if (!sameStringArray(mergedAlts, current.altUrls || [])) {
+        structuralDiff = true;
+      }
+
+      nextSources[spec.id] = {
+        id: spec.id,
+        kind: spec.kind,
+        label: spec.label,
+        url: best.url,
+        webUrl: best.webUrl || normalizeOriginUrl(best.url),
+        apiUrl: best.apiUrl || current.apiUrl || spec.defaultApiUrl,
+        healthy: true,
+        status: best.status || 200,
+        latencyMs: best.latencyMs,
+        checkedAt: now,
+        altUrls: mergedAlts,
+      };
+    } else {
+      if (current.healthy) {
+        degraded.push(spec.id);
+        structuralDiff = true;
+      }
+      nextSources[spec.id] = {
+        ...current,
+        healthy: false,
+        status: best.status || 0,
+        latencyMs: best.latencyMs,
+        checkedAt: now,
+        lastError: best.error || 'unreachable',
+      };
+    }
+  }
+
+  if (!options.singleSource) {
+    await probeSupplementaryFootballApis(nextSources, budget);
+  }
+
+  const now = Date.now();
+  const allEntries = Object.values(nextSources);
+  const nextDoc: SourceRegistryDoc = {
+    version: 1,
+    updatedAt: structuralDiff || options.forceWrite ? now : prev.updatedAt || now,
+    lastScanAt: now,
+    lastScanMs: now - startedAt,
+    healthyCount: allEntries.filter((s) => s.healthy).length,
+    totalCount: allEntries.length,
+    recentChanges: [...changed.reverse(), ...(prev.recentChanges || [])].slice(0, 20),
+    sources: nextSources,
+  };
+
+  let kvWritten = false;
+  const needsHeartbeat = !prev.lastScanAt || now - prev.updatedAt >= HEARTBEAT_KV_WRITE_MS;
+  if (env?.CARHUB_KV && (structuralDiff || needsHeartbeat || options.forceWrite)) {
+    try {
+      await env.CARHUB_KV.put(SOURCE_REGISTRY_KV_KEY, JSON.stringify(nextDoc));
+      kvWritten = true;
+    } catch {}
+  }
+
+  memRegistry = nextDoc;
+  memFetchedAt = now;
+
+  return {
+    registry: nextDoc,
+    changed,
+    recovered,
+    degraded,
+    kvWritten,
+    subrequestsUsed: budget.used,
+  };
+}
+
+/**
+ * Tự cứu hộ tức thời 1 nguồn nếu gặp lỗi ở runtime (giữa các chu kỳ Cron 30 phút),
+ * giới hạn cooldown 5 phút/nguồn chống bão request đồng thời.
+ */
+export async function selfHealSingleSource(
+  env: any,
+  sourceId: ManagedSourceId
+): Promise<SourceEntry | null> {
+  const now = Date.now();
+  const prevAttempt = lastSelfHealAt.get(sourceId) || 0;
+  if (now - prevAttempt < SELF_HEAL_COOLDOWN_MS) {
+    return null;
+  }
+  lastSelfHealAt.set(sourceId, now);
+
+  try {
+    const res = await runDomainScan(env, { singleSource: sourceId, forceWrite: true });
+    return res.registry.sources[sourceId] || null;
+  } catch {
+    return null;
+  }
+}
+
+export function getPublicRegistryView(doc: SourceRegistryDoc) {
+  const cleanSources: Record<string, any> = {};
+  for (const spec of SOURCE_SPECS) {
+    const s = doc.sources[spec.id];
+    cleanSources[spec.id] = {
+      id: s.id,
+      kind: s.kind,
+      label: s.label,
+      url: s.url,
+      webUrl: s.webUrl,
+      apiUrl: s.apiUrl,
+      healthy: s.healthy,
+      status: s.status,
+      latencyMs: s.latencyMs,
+      checkedAt: s.checkedAt,
+    };
+  }
+  return {
+    version: doc.version,
+    updatedAt: doc.updatedAt,
+    lastScanAt: doc.lastScanAt,
+    lastScanMs: doc.lastScanMs,
+    healthyCount: doc.healthyCount,
+    totalCount: doc.totalCount,
+    recentChanges: doc.recentChanges || [],
+    sources: cleanSources,
+  };
+}
+
+export function buildSourceEntriesForFallback(
+  entry: SourceEntry,
+  extraDefaults: string[] = []
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (u?: string) => {
+    if (!u || !isSafePublicHttpUrl(u)) return;
+    const slash = u.trim().replace(/\/+$/, '') + '/';
+    if (!seen.has(slash)) {
+      seen.add(slash);
+      out.push(slash);
+    }
+  };
+  add(entry.url);
+  for (const h of entry.altUrls || []) add(h);
+  for (const d of extraDefaults) add(d);
+  return out;
+}
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const s1 = String(a || '');
+  const s2 = String(b || '');
+  const len = Math.max(s1.length, s2.length);
+  let diff = s1.length ^ s2.length;
+  for (let i = 0; i < len; i++) {
+    diff |= (s1.charCodeAt(i) || 0) ^ (s2.charCodeAt(i) || 0);
+  }
+  return diff === 0;
+}
+
+export function hasValidScannerKey(request: Request, env: any): boolean {
+  const secret = String(env?.SCANNER_KEY || '').trim();
+  if (!secret) return false;
+  const headerKey = (request.headers.get('X-Scanner-Key') || '').trim();
+  if (headerKey && timingSafeEqualStr(headerKey, secret)) return true;
+  const auth = (request.headers.get('Authorization') || '').trim();
+  if (auth.toLowerCase().startsWith('bearer ')) {
+    const token = auth.slice(7).trim();
+    if (token && timingSafeEqualStr(token, secret)) return true;
+  }
+  return false;
+}
+
+export async function withSourceSelfHeal<T>(
+  env: any,
+  sourceId: ManagedSourceId,
+  fn: (entry: SourceEntry, registry: SourceRegistryDoc) => Promise<T>
+): Promise<T> {
+  const reg = await getSourceRegistry(env);
+  const current = reg.sources[sourceId];
+  try {
+    return await fn(current, reg);
+  } catch (err) {
+    const healed = await selfHealSingleSource(env, sourceId);
+    if (
+      healed &&
+      healed.healthy &&
+      (healed.url !== current.url || healed.webUrl !== current.webUrl || healed.apiUrl !== current.apiUrl)
+    ) {
+      const freshReg = await getSourceRegistry(env, true);
+      return await fn(healed, freshReg);
+    }
+    throw err;
+  }
+}
+
+export function getSourceSpec(id: ManagedSourceId): SourceCandidateSpec {
+  return SPEC_MAP[id];
+}

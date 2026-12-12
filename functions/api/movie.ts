@@ -15,6 +15,7 @@ import {
   handleNguoncMeta,
   handleNguoncSearch,
   handleResolveCobephim,
+  resolveMovieSourceUrls,
 } from '../_lib/movieSources';
 import {
   buildTrustedJsonHeaders,
@@ -24,6 +25,7 @@ import {
   readTextLimited,
   safeFetchExternal,
 } from '../_lib/security';
+import { withSourceSelfHeal, type ManagedSourceId } from '../_lib/sourceScanner';
 
 type MovieSource = 'kkphim' | 'vsmov' | 'cobephim' | 'nguonc' | 'k20';
 
@@ -347,12 +349,18 @@ export const onRequest: PagesFunction = async (context) => {
 };
 
 async function handleMovieRequest(
-  _context: any,
+  context: any,
   request: Request,
   reqUrl: URL,
   action: string,
   JSON_HEADERS: Record<string, string>
 ): Promise<Response> {
+  const env = context?.env;
+  const runHealed = <T>(
+    id: ManagedSourceId,
+    fn: (urls: ReturnType<typeof resolveMovieSourceUrls>) => Promise<T>
+  ) => withSourceSelfHeal(env, id, (_entry, reg) => fn(resolveMovieSourceUrls(reg)));
+
   const rawSource = (reqUrl.searchParams.get('source') || 'kkphim').toLowerCase();
   const source: MovieSource =
     rawSource === 'vsmov'
@@ -375,7 +383,7 @@ async function handleMovieRequest(
     }
     if (source === 'cobephim') {
       try {
-        const meta = await handleCobephimMeta();
+        const meta = await runHealed('cobephim', (urls) => handleCobephimMeta(urls));
         return new Response(JSON.stringify(meta), {
           status: 200,
           headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=86400, s-maxage=86400' },
@@ -388,21 +396,24 @@ async function handleMovieRequest(
       }
     }
 
-    const base = source === 'vsmov' ? VSMOV_API_BASE : PHIMAPI_BASE;
     try {
-      const [tlRes, qgRes] = await Promise.all([
-        fetchJson(`${base}/the-loai`),
-        fetchJson(`${base}/quoc-gia`),
-      ]);
-      const rawGenres = Array.isArray(tlRes) ? tlRes : tlRes?.data?.items || [];
-      const rawCountries = Array.isArray(qgRes) ? qgRes : qgRes?.data?.items || [];
-
-      const genres = rawGenres
-        .map((g: any) => ({ name: decodeEntities(g?.name), slug: String(g?.slug || '') }))
-        .filter((g: any) => g.name && g.slug);
-      const countries = rawCountries
-        .map((c: any) => ({ name: decodeEntities(c?.name), slug: String(c?.slug || '') }))
-        .filter((c: any) => c.name && c.slug);
+      const { genres, countries } = await runHealed(source === 'vsmov' ? 'vsmov' : 'kkphim', async (urls) => {
+        const base = source === 'vsmov' ? urls.vsmovApiBase : urls.kkphimApiBase;
+        const [tlRes, qgRes] = await Promise.all([
+          fetchJson(`${base}/the-loai`),
+          fetchJson(`${base}/quoc-gia`),
+        ]);
+        const rawGenres = Array.isArray(tlRes) ? tlRes : tlRes?.data?.items || [];
+        const rawCountries = Array.isArray(qgRes) ? qgRes : qgRes?.data?.items || [];
+        return {
+          genres: rawGenres
+            .map((g: any) => ({ name: decodeEntities(g?.name), slug: String(g?.slug || '') }))
+            .filter((g: any) => g.name && g.slug),
+          countries: rawCountries
+            .map((c: any) => ({ name: decodeEntities(c?.name), slug: String(c?.slug || '') }))
+            .filter((c: any) => c.name && c.slug),
+        };
+      });
 
       return new Response(JSON.stringify({ source, genres, countries }), {
         status: 200,
@@ -445,7 +456,9 @@ async function handleMovieRequest(
 
     if (source === 'cobephim') {
       try {
-        const data = await handleCobephimList({ type, category, country, page });
+        const data = await runHealed('cobephim', (urls) =>
+          handleCobephimList({ type, category, country, page }, urls)
+        );
         return new Response(JSON.stringify(data), {
           status: 200,
           headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=180, s-maxage=180' },
@@ -460,7 +473,9 @@ async function handleMovieRequest(
 
     if (source === 'nguonc') {
       try {
-        const data = await handleNguoncList({ type, category, country, year, page });
+        const data = await runHealed('nguonc', (urls) =>
+          handleNguoncList({ type, category, country, year, page }, urls)
+        );
         return new Response(JSON.stringify(data), {
           status: 200,
           headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=180, s-maxage=180' },
@@ -473,36 +488,39 @@ async function handleMovieRequest(
       }
     }
 
-    // --- NHÁNH VSMOV (https://vsmov.com/api) ---
+    // --- NHÁNH VSMOV (dynamic API Base từ KV) ---
     if (source === 'vsmov') {
       try {
-        const params = new URLSearchParams();
-        params.set('page', String(page));
-        params.set('limit', String(limit));
+        const res = await runHealed('vsmov', (urls) => {
+          const vsApi = urls.vsmovApiBase;
+          const params = new URLSearchParams();
+          params.set('page', String(page));
+          params.set('limit', String(limit));
 
-        let endpoint = '';
-        if (category && isSafeSlug(category)) {
-          endpoint = `${VSMOV_API_BASE}/the-loai/${category}`;
-          if (country && isSafeSlug(country)) params.set('country', country);
-          if (year && /^\d{4}$/.test(year)) params.set('year', year);
-        } else if (country && isSafeSlug(country)) {
-          endpoint = `${VSMOV_API_BASE}/quoc-gia/${country}`;
-          if (year && /^\d{4}$/.test(year)) params.set('year', year);
-        } else if (year && /^\d{4}$/.test(year)) {
-          endpoint = `${VSMOV_API_BASE}/nam/${year}`;
-        } else if (type === 'hoat-hinh') {
-          endpoint = `${VSMOV_API_BASE}/the-loai/hoat-hinh`;
-        } else {
-          const vsSlug =
-            type === 'moi-cap-nhat'
-              ? 'phim-moi-cap-nhat'
-              : VALID_VSMOV_LIST_SLUGS.has(type)
-              ? type
-              : 'phim-moi-cap-nhat';
-          endpoint = `${VSMOV_API_BASE}/danh-sach/${vsSlug}`;
-        }
+          let endpoint = '';
+          if (category && isSafeSlug(category)) {
+            endpoint = `${vsApi}/the-loai/${category}`;
+            if (country && isSafeSlug(country)) params.set('country', country);
+            if (year && /^\d{4}$/.test(year)) params.set('year', year);
+          } else if (country && isSafeSlug(country)) {
+            endpoint = `${vsApi}/quoc-gia/${country}`;
+            if (year && /^\d{4}$/.test(year)) params.set('year', year);
+          } else if (year && /^\d{4}$/.test(year)) {
+            endpoint = `${vsApi}/nam/${year}`;
+          } else if (type === 'hoat-hinh') {
+            endpoint = `${vsApi}/the-loai/hoat-hinh`;
+          } else {
+            const vsSlug =
+              type === 'moi-cap-nhat'
+                ? 'phim-moi-cap-nhat'
+                : VALID_VSMOV_LIST_SLUGS.has(type)
+                ? type
+                : 'phim-moi-cap-nhat';
+            endpoint = `${vsApi}/danh-sach/${vsSlug}`;
+          }
 
-        const res = await fetchJson(`${endpoint}?${params.toString()}`);
+          return fetchJson(`${endpoint}?${params.toString()}`);
+        });
         const imgDomain = res?.pathImage || VSMOV_IMAGE_BASE;
         const rawItems = Array.isArray(res?.items)
           ? res.items
@@ -546,12 +564,14 @@ async function handleMovieRequest(
       }
     }
 
-    // --- NHÁNH KKPHIM (https://phimapi.com) ---
+    // --- NHÁNH KKPHIM (dynamic API Base từ KV) ---
     const hasFilters = Boolean(category || country || year || sortLang);
 
     try {
       if (type === 'moi-cap-nhat' && !hasFilters) {
-        const res = await fetchJson(`${PHIMAPI_BASE}/danh-sach/phim-moi-cap-nhat-v3?page=${page}`);
+        const res = await runHealed('kkphim', (urls) =>
+          fetchJson(`${urls.kkphimApiBase}/danh-sach/phim-moi-cap-nhat-v3?page=${page}`)
+        );
         const items = Array.isArray(res?.items)
           ? res.items
               .map((it: any) => normalizeMovieItem(it, CDN_IMAGE_BASE, 'kkphim'))
@@ -578,32 +598,35 @@ async function handleMovieRequest(
         );
       }
 
-      const params = new URLSearchParams();
-      params.set('page', String(page));
-      params.set('limit', String(limit));
-      params.set('sort_field', sortField);
-      params.set('sort_type', sortType);
-      if (sortLang) params.set('sort_lang', sortLang);
+      const res = await runHealed('kkphim', (urls) => {
+        const kkBase = urls.kkphimApiBase;
+        const params = new URLSearchParams();
+        params.set('page', String(page));
+        params.set('limit', String(limit));
+        params.set('sort_field', sortField);
+        params.set('sort_type', sortType);
+        if (sortLang) params.set('sort_lang', sortLang);
 
-      let endpoint = '';
-      if (type === 'moi-cap-nhat' && category && isSafeSlug(category)) {
-        endpoint = `${PHIMAPI_BASE}/v1/api/the-loai/${category}`;
-        if (country && isSafeSlug(country)) params.set('country', country);
-        if (year && /^\d{4}$/.test(year)) params.set('year', year);
-      } else if (type === 'moi-cap-nhat' && country && isSafeSlug(country)) {
-        endpoint = `${PHIMAPI_BASE}/v1/api/quoc-gia/${country}`;
-        if (year && /^\d{4}$/.test(year)) params.set('year', year);
-      } else if (type === 'moi-cap-nhat' && year && /^\d{4}$/.test(year)) {
-        endpoint = `${PHIMAPI_BASE}/v1/api/nam/${year}`;
-      } else {
-        const listSlug = VALID_KKPHIM_LIST_SLUGS.has(type) ? type : 'phim-le';
-        endpoint = `${PHIMAPI_BASE}/v1/api/danh-sach/${listSlug}`;
-        if (category && isSafeSlug(category)) params.set('category', category);
-        if (country && isSafeSlug(country)) params.set('country', country);
-        if (year && /^\d{4}$/.test(year)) params.set('year', year);
-      }
+        let endpoint = '';
+        if (type === 'moi-cap-nhat' && category && isSafeSlug(category)) {
+          endpoint = `${kkBase}/v1/api/the-loai/${category}`;
+          if (country && isSafeSlug(country)) params.set('country', country);
+          if (year && /^\d{4}$/.test(year)) params.set('year', year);
+        } else if (type === 'moi-cap-nhat' && country && isSafeSlug(country)) {
+          endpoint = `${kkBase}/v1/api/quoc-gia/${country}`;
+          if (year && /^\d{4}$/.test(year)) params.set('year', year);
+        } else if (type === 'moi-cap-nhat' && year && /^\d{4}$/.test(year)) {
+          endpoint = `${kkBase}/v1/api/nam/${year}`;
+        } else {
+          const listSlug = VALID_KKPHIM_LIST_SLUGS.has(type) ? type : 'phim-le';
+          endpoint = `${kkBase}/v1/api/danh-sach/${listSlug}`;
+          if (category && isSafeSlug(category)) params.set('category', category);
+          if (country && isSafeSlug(country)) params.set('country', country);
+          if (year && /^\d{4}$/.test(year)) params.set('year', year);
+        }
 
-      const res = await fetchJson(`${endpoint}?${params.toString()}`);
+        return fetchJson(`${endpoint}?${params.toString()}`);
+      });
       const data = res?.data || {};
       const imgDomain = data.APP_DOMAIN_CDN_IMAGE || CDN_IMAGE_BASE;
       const items = Array.isArray(data.items)
@@ -678,14 +701,14 @@ async function handleMovieRequest(
 
     try {
       if (source === 'cobephim') {
-        const data = await handleCobephimSearch(keyword);
+        const data = await runHealed('cobephim', (urls) => handleCobephimSearch(keyword, urls));
         return new Response(JSON.stringify(data), {
           status: 200,
           headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=180, s-maxage=180' },
         });
       }
       if (source === 'nguonc') {
-        const data = await handleNguoncSearch(keyword);
+        const data = await runHealed('nguonc', (urls) => handleNguoncSearch(keyword, urls));
         return new Response(JSON.stringify(data), {
           status: 200,
           headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=180, s-maxage=180' },
@@ -693,7 +716,9 @@ async function handleMovieRequest(
       }
 
       if (source === 'vsmov') {
-        const res = await fetchJson(`${VSMOV_API_BASE}/tim-kiem?${params.toString()}`);
+        const res = await runHealed('vsmov', (urls) =>
+          fetchJson(`${urls.vsmovApiBase}/tim-kiem?${params.toString()}`)
+        );
         const imgDomain = res?.pathImage || VSMOV_IMAGE_BASE;
         const rawItems = Array.isArray(res?.items)
           ? res.items
@@ -725,7 +750,9 @@ async function handleMovieRequest(
         );
       }
 
-      const res = await fetchJson(`${PHIMAPI_BASE}/v1/api/tim-kiem?${params.toString()}`);
+      const res = await runHealed('kkphim', (urls) =>
+        fetchJson(`${urls.kkphimApiBase}/v1/api/tim-kiem?${params.toString()}`)
+      );
       const data = res?.data || {};
       const imgDomain = data.APP_DOMAIN_CDN_IMAGE || CDN_IMAGE_BASE;
       const items = Array.isArray(data.items)
@@ -790,7 +817,7 @@ async function handleMovieRequest(
 
     if (source === 'cobephim') {
       try {
-        const detail = await handleCobephimDetail(slug);
+        const detail = await runHealed('cobephim', (urls) => handleCobephimDetail(slug, urls));
         return new Response(JSON.stringify(detail), {
           status: 200,
           headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=180, s-maxage=180' },
@@ -805,7 +832,7 @@ async function handleMovieRequest(
 
     if (source === 'nguonc') {
       try {
-        const detail = await handleNguoncDetail(slug);
+        const detail = await runHealed('nguonc', (urls) => handleNguoncDetail(slug, urls));
         return new Response(JSON.stringify(detail), {
           status: 200,
           headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=180, s-maxage=180' },
@@ -818,11 +845,14 @@ async function handleMovieRequest(
       }
     }
 
-    const detailUrl =
-      source === 'vsmov' ? `${VSMOV_API_BASE}/phim/${slug}` : `${PHIMAPI_BASE}/phim/${slug}`;
-
     try {
-      const res = await fetchJson(detailUrl);
+      const res = await runHealed(source === 'vsmov' ? 'vsmov' : 'kkphim', (urls) => {
+        const detailUrl =
+          source === 'vsmov'
+            ? `${urls.vsmovApiBase}/phim/${slug}`
+            : `${urls.kkphimApiBase}/phim/${slug}`;
+        return fetchJson(detailUrl);
+      });
       const m = res?.movie;
       if (!m || typeof m !== 'object') {
         throw new Error('Không tìm thấy thông tin phim');
@@ -1139,7 +1169,7 @@ async function handleMovieRequest(
     const slug = (reqUrl.searchParams.get('slug') || '').trim().toLowerCase();
     const epId = (reqUrl.searchParams.get('epId') || '').trim();
     try {
-      const data = await handleResolveCobephim(slug, epId);
+      const data = await runHealed('cobephim', (urls) => handleResolveCobephim(slug, epId, urls));
       return new Response(JSON.stringify(data), {
         status: 200,
         headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=180, s-maxage=180' },

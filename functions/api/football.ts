@@ -13,6 +13,12 @@ import {
   readTextLimited,
   safeFetchExternal,
 } from '../_lib/security';
+import {
+  buildSourceEntriesForFallback,
+  getSourceRegistry,
+  withSourceSelfHeal,
+  type SourceEntry,
+} from '../_lib/sourceScanner';
 
 export type FootballSourceId = 'cola' | 'xoiche' | 'gavang' | 'xoilac' | 'sutbong';
 
@@ -54,13 +60,39 @@ interface FootballMatch {
 const DEFAULT_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-const COLA_DOMAIN = 'colatv111.live';
+const COLA_DOMAIN = 'colatvwsi.cc';
 const COLA_API_BASE = 'https://api.cltvlv.com';
 const XOICHE_BASE = 'https://xoiche.live';
-const GAVANG_ENTRY = 'https://gavang69.com/';
-const XOILAC_ENTRIES = ['https://xoilacz.ca/', 'https://xoilaczlz.co/'];
+const GAVANG_ENTRY = 'https://gavango.com/';
+const XOILAC_ENTRIES = ['https://xoilaczlz.co/', 'https://xoilacz.ca/'];
 const SUTBONG_ENTRIES = ['https://sutbongtv.tv/', 'https://sutbong.tv/'];
 const SUTBONG_LIVING_API = 'https://biz.vnres.co/api/live/livingRoom';
+
+function entryHostname(entry: SourceEntry, fallbackHost: string): string {
+  try {
+    return new URL(entry.webUrl || entry.url).hostname || fallbackHost;
+  } catch {
+    return fallbackHost;
+  }
+}
+
+function entryOrigin(entry: SourceEntry, fallbackOrigin: string): string {
+  return (entry.webUrl || entry.url || fallbackOrigin).replace(/\/+$/, '');
+}
+
+function resolveWatchTargetUrl(watchRef: string, baseOrigin: string, forceNewOrigin = false): string {
+  const raw = watchRef.trim();
+  if (!/^https?:\/\//i.test(raw)) {
+    return `${baseOrigin.replace(/\/+$/, '')}/${raw.replace(/^\/+/, '')}`;
+  }
+  if (forceNewOrigin) {
+    try {
+      const p = new URL(raw).pathname;
+      return `${baseOrigin.replace(/\/+$/, '')}${p}`;
+    } catch {}
+  }
+  return raw;
+}
 
 // iPhone Safari UA: embed Xôi Lạc trả thẳng .m3u8 đã ký thay vì .flv (token gắn với UA này)
 const IOS_SAFARI_UA =
@@ -223,22 +255,22 @@ function dedupeStreams(list: FootballStreamOption[]): FootballStreamOption[] {
 }
 
 // =========================================================================
-// 1. COLA TV (https://api.cltvlv.com)
+// 1. COLA TV (dynamic X-Domain + API Base từ KV Registry)
 // =========================================================================
-function colaHeaders(): Record<string, string> {
+function colaHeaders(domain: string = COLA_DOMAIN): Record<string, string> {
   return {
     'User-Agent': DEFAULT_UA,
-    'X-Domain': COLA_DOMAIN,
-    Referer: `https://${COLA_DOMAIN}/`,
-    Origin: `https://${COLA_DOMAIN}`,
+    'X-Domain': domain,
+    Referer: `https://${domain}/`,
+    Origin: `https://${domain}`,
     Accept: 'application/json',
   };
 }
 
-function extractColaStreams(obj: any): { blvNames: string[]; streams: FootballStreamOption[] } {
+function extractColaStreams(obj: any, domain: string = COLA_DOMAIN): { blvNames: string[]; streams: FootballStreamOption[] } {
   const blvNames: string[] = [];
   const streams: FootballStreamOption[] = [];
-  const ref = `https://${COLA_DOMAIN}/`;
+  const ref = `https://${domain}/`;
   let idx = 0;
 
   const anchors = Array.isArray(obj?.anchorAppointmentVoList) ? obj.anchorAppointmentVoList : [];
@@ -279,10 +311,12 @@ function extractColaStreams(obj: any): { blvNames: string[]; streams: FootballSt
   };
 }
 
-async function fetchColaMatches(): Promise<FootballMatch[]> {
+async function fetchColaMatches(entry?: SourceEntry): Promise<FootballMatch[]> {
+  const colaDomain = entry ? entryHostname(entry, COLA_DOMAIN) : COLA_DOMAIN;
+  const colaApiBase = (entry?.apiUrl || COLA_API_BASE).replace(/\/+$/, '');
   const { response } = await safeFetchExternal(
-    `${COLA_API_BASE}/api/matches`,
-    { headers: colaHeaders(), signal: AbortSignal.timeout(7000) },
+    `${colaApiBase}/api/matches`,
+    { headers: colaHeaders(colaDomain), signal: AbortSignal.timeout(7000) },
     3
   );
   if (!response.ok) throw new Error(`Cola HTTP ${response.status}`);
@@ -306,7 +340,7 @@ async function fetchColaMatches(): Promise<FootballMatch[]> {
 
     const hScore = Array.isArray(val.homeScore) && typeof val.homeScore[0] === 'number' ? val.homeScore[0] : null;
     const aScore = Array.isArray(val.awayScore) && typeof val.awayScore[0] === 'number' ? val.awayScore[0] : null;
-    const { blvNames, streams } = extractColaStreams(val);
+    const { blvNames, streams } = extractColaStreams(val, colaDomain);
 
     out.push({
       id: `cola:${slug}`,
@@ -333,12 +367,14 @@ async function fetchColaMatches(): Promise<FootballMatch[]> {
   return out;
 }
 
-async function resolveColaStreams(slug: string): Promise<FootballStreamOption[]> {
+async function resolveColaStreams(slug: string, entry?: SourceEntry): Promise<FootballStreamOption[]> {
   if (!/^[a-z0-9._-]+$/i.test(slug)) return [];
+  const colaDomain = entry ? entryHostname(entry, COLA_DOMAIN) : COLA_DOMAIN;
+  const colaApiBase = (entry?.apiUrl || COLA_API_BASE).replace(/\/+$/, '');
   try {
     const { response } = await safeFetchExternal(
-      `${COLA_API_BASE}/api/match/${encodeURIComponent(slug)}`,
-      { headers: colaHeaders(), signal: AbortSignal.timeout(7000) },
+      `${colaApiBase}/api/match/${encodeURIComponent(slug)}`,
+      { headers: colaHeaders(colaDomain), signal: AbortSignal.timeout(7000) },
       3
     );
     if (response.ok) {
@@ -346,22 +382,22 @@ async function resolveColaStreams(slug: string): Promise<FootballStreamOption[]>
       if (read.ok) {
         const root = JSON.parse(read.text);
         const obj = root?.match || root?.data || root;
-        const { streams } = extractColaStreams(obj);
+        const { streams } = extractColaStreams(obj, colaDomain);
         if (streams.length > 0) return streams;
       }
     }
   } catch {}
-  const list = await fetchColaMatches().catch(() => []);
+  const list = await fetchColaMatches(entry).catch(() => []);
   return list.find((m) => m.watchId === slug)?.streams || [];
 }
 
 // =========================================================================
-// 2. XÔI CHÈ TV (https://xoiche.live/api/matches/)
+// 2. XÔI CHÈ TV (dynamic Base từ KV Registry)
 // =========================================================================
-function parseXoiCheResults(rawJson: string): FootballMatch[] {
+function parseXoiCheResults(rawJson: string, baseOrigin: string = XOICHE_BASE): FootballMatch[] {
   const root = JSON.parse(rawJson);
   const results = Array.isArray(root?.results) ? root.results : [];
-  const ref = `${XOICHE_BASE}/`;
+  const ref = `${baseOrigin.replace(/\/+$/, '')}/`;
   const out: FootballMatch[] = [];
 
   for (const obj of results) {
@@ -437,46 +473,51 @@ function parseXoiCheResults(rawJson: string): FootballMatch[] {
   return out;
 }
 
-async function fetchXoiCheMatches(): Promise<FootballMatch[]> {
-  const headers = { 'User-Agent': DEFAULT_UA, Referer: `${XOICHE_BASE}/`, Accept: 'application/json' };
+async function fetchXoiCheMatches(entry?: SourceEntry): Promise<FootballMatch[]> {
+  const base = entry ? entryOrigin(entry, XOICHE_BASE) : XOICHE_BASE;
+  const headers = { 'User-Agent': DEFAULT_UA, Referer: `${base}/`, Accept: 'application/json' };
   const [liveRes, schedRes] = await Promise.allSettled([
     safeFetchExternal(
-      `${XOICHE_BASE}/api/matches/?status=live&has_commentator=true&page_size=60&ordering=smart`,
+      `${base}/api/matches/?status=live&has_commentator=true&page_size=60&ordering=smart`,
       { headers, signal: AbortSignal.timeout(7000) },
       3
     ),
     safeFetchExternal(
-      `${XOICHE_BASE}/api/matches/?status=scheduled&has_commentator=true&page_size=60&ordering=smart`,
+      `${base}/api/matches/?status=scheduled&has_commentator=true&page_size=60&ordering=smart`,
       { headers, signal: AbortSignal.timeout(7000) },
       3
     ),
   ]);
 
+  let parsedAny = false;
   const merged = new Map<string, FootballMatch>();
   for (const res of [liveRes, schedRes]) {
     if (res.status !== 'fulfilled' || !res.value.response.ok) continue;
     const read = await readTextLimited(res.value.response, 1024 * 1024);
     if (!read.ok) continue;
     try {
-      for (const m of parseXoiCheResults(read.text)) {
+      for (const m of parseXoiCheResults(read.text, base)) {
         if (!merged.has(m.id)) merged.set(m.id, m);
       }
+      parsedAny = true;
     } catch {}
   }
+  if (!parsedAny) throw new Error('XoiChe unreachable or invalid JSON');
   return Array.from(merged.values());
 }
 
-async function resolveXoiCheStreams(slug: string): Promise<FootballStreamOption[]> {
+async function resolveXoiCheStreams(slug: string, entry?: SourceEntry): Promise<FootballStreamOption[]> {
   if (!/^[a-z0-9._-]+$/i.test(slug)) return [];
-  const all = await fetchXoiCheMatches().catch(() => []);
+  const base = entry ? entryOrigin(entry, XOICHE_BASE) : XOICHE_BASE;
+  const all = await fetchXoiCheMatches(entry).catch(() => []);
   const found = all.find((m) => m.watchId === slug);
   if (found?.streams && found.streams.length > 0) return found.streams;
 
   // Fallback SSR watch page
   try {
     const { response } = await safeFetchExternal(
-      `${XOICHE_BASE}/truc-tiep/${encodeURIComponent(slug)}`,
-      { headers: { 'User-Agent': DEFAULT_UA, Referer: `${XOICHE_BASE}/` }, signal: AbortSignal.timeout(7000) },
+      `${base}/truc-tiep/${encodeURIComponent(slug)}`,
+      { headers: { 'User-Agent': DEFAULT_UA, Referer: `${base}/` }, signal: AbortSignal.timeout(7000) },
       3
     );
     if (!response.ok) return [];
@@ -488,7 +529,7 @@ async function resolveXoiCheStreams(slug: string): Promise<FootballStreamOption[
     let idx = 0;
     for (const u of matches) {
       if (/tvc-|\/ads?\//i.test(u)) continue;
-      const opt = makeStreamOption(++idx, 'xc', `Xôi Chè #${idx}`, u, `${XOICHE_BASE}/`, false, 'Xôi Chè');
+      const opt = makeStreamOption(++idx, 'xc', `Xôi Chè #${idx}`, u, `${base}/`, false, 'Xôi Chè');
       if (opt) out.push(opt);
     }
     return dedupeStreams(out);
@@ -498,19 +539,19 @@ async function resolveXoiCheStreams(slug: string): Promise<FootballStreamOption[
 }
 
 // =========================================================================
-// 3. GÀ VÀNG TV (https://gavang69.com -> active mirror + /v2/match-streams)
+// 3. GÀ VÀNG TV (dynamic mirrors từ KV Registry + /v2/match-streams)
 // =========================================================================
-async function fetchGaVangMatches(): Promise<FootballMatch[]> {
-  const { response, finalUrl } = await safeFetchExternal(
-    GAVANG_ENTRY,
-    { headers: { 'User-Agent': DEFAULT_UA, Accept: 'text/html' }, signal: AbortSignal.timeout(7500) },
-    5
+async function fetchGaVangMatches(entry?: SourceEntry): Promise<FootballMatch[]> {
+  const entries = entry ? buildSourceEntriesForFallback(entry, [GAVANG_ENTRY]) : [GAVANG_ENTRY];
+  const { text: html, origin } = await fetchFromEntries(
+    entries,
+    { 'User-Agent': DEFAULT_UA, Accept: 'text/html' },
+    7500,
+    2.5 * 1024 * 1024
   );
-  if (!response.ok) throw new Error(`GaVang HTTP ${response.status}`);
-  const read = await readTextLimited(response, 2.5 * 1024 * 1024);
-  if (!read.ok) throw new Error(read.error);
-  const html = read.text;
-  const origin = new URL(finalUrl || GAVANG_ENTRY).origin;
+  if (!html.includes('match-card') && !/gà vàng|gavang/i.test(html)) {
+    throw new Error('GaVang domain mismatch or parked');
+  }
 
   const cardRegex = /<div[^>]+class="[^"]*\bmatch-card\b[^"]*"/g;
   const starts: number[] = [];
@@ -611,18 +652,16 @@ async function fetchGaVangMatches(): Promise<FootballMatch[]> {
   return withStreamers.length > 0 ? withStreamers : raw;
 }
 
-async function resolveGaVangStreams(watchRef: string): Promise<FootballStreamOption[]> {
-  let watchUrl = watchRef.trim();
+async function resolveGaVangStreams(
+  watchRef: string,
+  entry?: SourceEntry,
+  forceNewOrigin = false
+): Promise<FootballStreamOption[]> {
+  const entries = entry ? buildSourceEntriesForFallback(entry, [GAVANG_ENTRY]) : [GAVANG_ENTRY];
+  const fallbackBase = entry ? entryOrigin(entry, GAVANG_ENTRY) : GAVANG_ENTRY;
+  let watchUrl = resolveWatchTargetUrl(watchRef, fallbackBase, forceNewOrigin);
   if (!/^https?:\/\//i.test(watchUrl)) {
-    const { response: entryRes, finalUrl } = await safeFetchExternal(
-      GAVANG_ENTRY,
-      { headers: { 'User-Agent': DEFAULT_UA }, signal: AbortSignal.timeout(6000) },
-      5
-    );
-    try {
-      await entryRes.body?.cancel();
-    } catch {}
-    const origin = new URL(finalUrl || GAVANG_ENTRY).origin;
+    const origin = await resolveEntryOrigin(entries, 6000);
     watchUrl = `${origin}/${watchUrl.replace(/^\/+/, '')}`;
   }
   if (!isSafePublicHttpUrl(watchUrl)) return [];
@@ -637,7 +676,7 @@ async function resolveGaVangStreams(watchRef: string): Promise<FootballStreamOpt
     { headers: { 'User-Agent': DEFAULT_UA, Accept: 'text/html' }, signal: AbortSignal.timeout(7500) },
     5
   );
-  if (!response.ok) return [];
+  if (!response.ok) throw new Error(`GaVang watch HTTP ${response.status}`);
   const read = await readTextLimited(response, 1.5 * 1024 * 1024);
   if (!read.ok) return [];
   const watchHtml = read.text;
@@ -763,15 +802,19 @@ async function resolveGaVangStreams(watchRef: string): Promise<FootballStreamOpt
 }
 
 // =========================================================================
-// 4. XÔI LẠC TV (XOILAC_ENTRIES -> active mirror -> list_stream -> .m3u8)
+// 4. XÔI LẠC TV (dynamic mirrors từ KV Registry -> list_stream -> .m3u8)
 // =========================================================================
-async function fetchXoiLacMatches(): Promise<FootballMatch[]> {
+async function fetchXoiLacMatches(entry?: SourceEntry): Promise<FootballMatch[]> {
+  const entries = entry ? buildSourceEntriesForFallback(entry, XOILAC_ENTRIES) : XOILAC_ENTRIES;
   const { text: html, origin } = await fetchFromEntries(
-    XOILAC_ENTRIES,
+    entries,
     { 'User-Agent': DEFAULT_UA, Accept: 'text/html' },
     7000,
     2 * 1024 * 1024
   );
+  if (!html.includes('grid-matches__item-match') && !/xôi lạc|xoilac/i.test(html)) {
+    throw new Error('XoiLac domain mismatch or parked');
+  }
 
   const blockRegex = /<div[^>]+class="[^"]*grid-matches__item-match[^"]*"/g;
   const starts: number[] = [];
@@ -867,12 +910,16 @@ function pickXoiLacEmbedStream(embedHtml: string): string {
   return safe.find((u) => /\.m3u8(\?|$)/i.test(u)) || safe.find((u) => /\.flv(\?|$)/i.test(u)) || '';
 }
 
-async function resolveXoiLacStreams(watchRef: string): Promise<FootballStreamOption[]> {
-  let watchUrl = watchRef.trim();
-  if (!/^https?:\/\//i.test(watchUrl)) {
-    const origin = await resolveEntryOrigin(XOILAC_ENTRIES, 6000);
-    watchUrl = `${origin}/${watchUrl.replace(/^\/+/, '')}`;
-  }
+async function resolveXoiLacStreams(
+  watchRef: string,
+  entry?: SourceEntry,
+  forceNewOrigin = false
+): Promise<FootballStreamOption[]> {
+  const entries = entry ? buildSourceEntriesForFallback(entry, XOILAC_ENTRIES) : XOILAC_ENTRIES;
+  const fallbackOrigin = entry ? entryOrigin(entry, XOILAC_ENTRIES[0]) : XOILAC_ENTRIES[0];
+  let watchUrl = /^https?:\/\//i.test(watchRef.trim())
+    ? resolveWatchTargetUrl(watchRef, fallbackOrigin, forceNewOrigin)
+    : `${(await resolveEntryOrigin(entries, 6000)).replace(/\/+$/, '')}/${watchRef.trim().replace(/^\/+/, '')}`;
   if (!isSafePublicHttpUrl(watchUrl)) return [];
   try {
     if (!new URL(watchUrl).pathname.startsWith('/truc-tiep/')) return [];
@@ -1002,12 +1049,14 @@ function isWithinSutBongWindow(kickoffTs: number, nowSec: number): boolean {
   return kickoffTs >= nowSec - SUTBONG_WINDOW_AFTER_SEC && kickoffTs <= nowSec + SUTBONG_WINDOW_BEFORE_SEC;
 }
 
-async function fetchSutBongLivingRooms(): Promise<Map<string, string>> {
+async function fetchSutBongLivingRooms(entry?: SourceEntry): Promise<Map<string, string>> {
   const rooms = new Map<string, string>();
+  const apiUrl = entry?.apiUrl || SUTBONG_LIVING_API;
+  const refUrl = `${entry ? entryOrigin(entry, SUTBONG_ENTRIES[0]) : 'https://sutbongtv.tv'}/`;
   const { response } = await safeFetchExternal(
-    SUTBONG_LIVING_API,
+    apiUrl,
     {
-      headers: { 'User-Agent': DEFAULT_UA, Referer: 'https://sutbongtv.tv/', Accept: 'application/json' },
+      headers: { 'User-Agent': DEFAULT_UA, Referer: refUrl, Accept: 'application/json' },
       signal: AbortSignal.timeout(5000),
     },
     3
@@ -1110,15 +1159,19 @@ function buildSutBongStreamsFromRooms(
   return dedupeStreams(out);
 }
 
-async function fetchSutBongMatches(): Promise<FootballMatch[]> {
+async function fetchSutBongMatches(entry?: SourceEntry): Promise<FootballMatch[]> {
+  const entries = entry ? buildSourceEntriesForFallback(entry, SUTBONG_ENTRIES) : SUTBONG_ENTRIES;
   const [homeRes, roomsRes] = await Promise.allSettled([
-    fetchFromEntries(SUTBONG_ENTRIES, { 'User-Agent': DEFAULT_UA, Accept: 'text/html' }, 7000, 2.5 * 1024 * 1024),
-    fetchSutBongLivingRooms(),
+    fetchFromEntries(entries, { 'User-Agent': DEFAULT_UA, Accept: 'text/html' }, 7000, 2.5 * 1024 * 1024),
+    fetchSutBongLivingRooms(entry),
   ]);
   if (homeRes.status !== 'fulfilled') {
     throw homeRes.reason instanceof Error ? homeRes.reason : new Error('SutBong unavailable');
   }
   const { text: html, origin } = homeRes.value;
+  if (!/<div\s+class="match-item\s/i.test(html) && !/sutbong|sút bóng/i.test(html)) {
+    throw new Error('SutBong domain mismatch or parked');
+  }
   const rooms = roomsRes.status === 'fulfilled' ? roomsRes.value : new Map<string, string>();
   const referer = `${origin}/`;
   const nowSec = Math.floor(Date.now() / 1000);
@@ -1234,12 +1287,16 @@ function pickSutBongResolvedUrl(root: any): string {
   return '';
 }
 
-async function resolveSutBongStreams(watchRef: string): Promise<FootballStreamOption[]> {
-  let watchUrl = watchRef.trim();
-  if (!/^https?:\/\//i.test(watchUrl)) {
-    const origin = await resolveEntryOrigin(SUTBONG_ENTRIES, 6000);
-    watchUrl = `${origin}/${watchUrl.replace(/^\/+/, '')}`;
-  }
+async function resolveSutBongStreams(
+  watchRef: string,
+  entry?: SourceEntry,
+  forceNewOrigin = false
+): Promise<FootballStreamOption[]> {
+  const entries = entry ? buildSourceEntriesForFallback(entry, SUTBONG_ENTRIES) : SUTBONG_ENTRIES;
+  const fallbackOrigin = entry ? entryOrigin(entry, SUTBONG_ENTRIES[0]) : SUTBONG_ENTRIES[0];
+  let watchUrl = /^https?:\/\//i.test(watchRef.trim())
+    ? resolveWatchTargetUrl(watchRef, fallbackOrigin, forceNewOrigin)
+    : `${(await resolveEntryOrigin(entries, 6000)).replace(/\/+$/, '')}/${watchRef.trim().replace(/^\/+/, '')}`;
   if (!isSafePublicHttpUrl(watchUrl)) return [];
   let watchPath = '';
   try {
@@ -1266,7 +1323,7 @@ async function resolveSutBongStreams(watchRef: string): Promise<FootballStreamOp
       if (!read.ok) throw new Error(read.error);
       return { html: read.text, finalUrl: finalUrl || watchUrl };
     })(),
-    fetchSutBongLivingRooms(),
+    fetchSutBongLivingRooms(entry),
   ]);
   if (pageRes.status !== 'fulfilled') return [];
   const watchHtml = pageRes.value.html;
@@ -1396,7 +1453,7 @@ export async function onRequestOptions(context: any) {
 }
 
 export async function onRequestGet(context: any) {
-  const { request } = context;
+  const { request, env } = context;
   const JSON_HEADERS = buildTrustedJsonHeaders(request);
 
   if (!isTrustedAppRequest(request)) {
@@ -1409,7 +1466,7 @@ export async function onRequestGet(context: any) {
   const reqUrl = new URL(request.url);
   const action = (reqUrl.searchParams.get('action') || 'matches').trim().toLowerCase();
 
-  // 1. ACTION = MATCHES (Danh sách trận đấu trực tiếp & sắp đá từ 5 nguồn BLV Việt)
+  // 1. ACTION = MATCHES (Danh sách trận đấu trực tiếp & sắp đá từ 5 nguồn BLV Việt, tự cập nhật domain qua KV)
   if (action === 'matches') {
     const rawSource = (reqUrl.searchParams.get('source') || 'all').trim().toLowerCase();
     const source: 'all' | FootballSourceId = (FOOTBALL_SOURCE_IDS as string[]).includes(rawSource)
@@ -1418,7 +1475,7 @@ export async function onRequestGet(context: any) {
     const forceRefresh = reqUrl.searchParams.get('refresh') === '1';
 
     const cache = (caches as any).default;
-    const cacheKey = new Request(`https://carhub-football.internal/v2/matches?source=${source}`);
+    const cacheKey = new Request(`https://carhub-football.internal/v3/matches?source=${source}`);
 
     if (cache && !forceRefresh) {
       try {
@@ -1439,7 +1496,7 @@ export async function onRequestGet(context: any) {
     const targets: FootballSourceId[] =
       source === 'all' ? ['cola', 'xoiche', 'gavang', 'xoilac', 'sutbong'] : [source];
 
-    const runners: Record<FootballSourceId, () => Promise<FootballMatch[]>> = {
+    const runners: Record<FootballSourceId, (entry: SourceEntry) => Promise<FootballMatch[]>> = {
       cola: fetchColaMatches,
       xoiche: fetchXoiCheMatches,
       gavang: fetchGaVangMatches,
@@ -1447,7 +1504,9 @@ export async function onRequestGet(context: any) {
       sutbong: fetchSutBongMatches,
     };
 
-    const settled = await Promise.allSettled(targets.map((s) => runners[s]()));
+    const settled = await Promise.allSettled(
+      targets.map((s) => withSourceSelfHeal(env, s, (entry) => runners[s](entry)))
+    );
 
     const allMatches: FootballMatch[] = [];
     const sourceStats: Record<string, { ok: boolean; count: number; live: number; error?: string }> = {};
@@ -1473,10 +1532,12 @@ export async function onRequestGet(context: any) {
     });
 
     const sorted = sortMatches(allMatches);
+    const reg = await getSourceRegistry(env);
     const payload = {
       success: sorted.length > 0 || Object.values(sourceStats).some((s) => s.ok),
       source,
       updatedAt: Date.now(),
+      domainUpdatedAt: reg.updatedAt,
       total: sorted.length,
       liveCount: sorted.filter((m) => m.isLive).length,
       sourceStats,
@@ -1520,12 +1581,17 @@ export async function onRequestGet(context: any) {
     }
 
     try {
+      const reg = await getSourceRegistry(env);
+      const initialEntry = reg.sources[source];
       let streams: FootballStreamOption[] = [];
-      if (source === 'cola') streams = await resolveColaStreams(watchId);
-      else if (source === 'xoiche') streams = await resolveXoiCheStreams(watchId);
-      else if (source === 'gavang') streams = await resolveGaVangStreams(watchId);
-      else if (source === 'xoilac') streams = await resolveXoiLacStreams(watchId);
-      else if (source === 'sutbong') streams = await resolveSutBongStreams(watchId);
+      streams = await withSourceSelfHeal(env, source, (entry) => {
+        const healedChanged = entry.url !== initialEntry.url;
+        if (source === 'cola') return resolveColaStreams(watchId, entry);
+        if (source === 'xoiche') return resolveXoiCheStreams(watchId, entry);
+        if (source === 'gavang') return resolveGaVangStreams(watchId, entry, healedChanged);
+        if (source === 'xoilac') return resolveXoiLacStreams(watchId, entry, healedChanged);
+        return resolveSutBongStreams(watchId, entry, healedChanged);
+      });
 
       if (streams.length === 0) {
         return new Response(
