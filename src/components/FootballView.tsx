@@ -375,7 +375,7 @@ export const FootballView: React.FC<FootballViewProps> = ({
           autoFailoverTriedRef.current.add(nextKey);
           setActiveStreamIdx(nextIdx);
           setUseProxy(Boolean(nextStream.needsProxy));
-          onNotifyToastRef.current(`⚽ Đổi sang ${nextStream.label}...`);
+          onNotifyToastRef.current(`Đổi sang ${nextStream.label}...`);
           return true;
         }
       }
@@ -570,54 +570,49 @@ export const FootballView: React.FC<FootballViewProps> = ({
   return (
     <div className="flex-1 min-h-0 h-full w-full max-w-[1960px] mx-auto flex flex-col car:flex-row gap-2.5 short:gap-2 overflow-y-auto car:overflow-hidden no-scrollbar">
       {/* =====================================================================
-          1. SÂN KHẤU PHÁT BÓNG ĐÁ TRỰC TIẾP (56% chiều ngang hoặc 100% Toàn màn hình)
+          1. SÂN KHẤU PHÁT BÓNG ĐÁ TRỰC TIẾP (50% chiều ngang hoặc 100% Toàn màn hình)
          ===================================================================== */}
       <div
-        className={`flex flex-col min-h-0 rounded-2xl sm:rounded-3xl border p-2.5 sm:p-3 gap-2 ${theme.card} ${
+        className={`flex flex-col min-h-0 rounded-2xl sm:rounded-3xl border p-2 sm:p-2.5 gap-1.5 ${theme.card} ${
           isFullscreen
             ? 'flex-1 w-full h-full'
-            : 'w-full car:w-[55%] lg:w-[57%] shrink-0 car:h-full'
+            : 'w-full car:w-[50%] lg:w-[52%] shrink-0 car:h-full'
         }`}
       >
-        {/* Header trận đang phát */}
-        <div className="flex items-center justify-between gap-2 shrink-0">
+        {/* Header trận đang phát (1 dòng gọn không bao giờ rớt chữ trên màn CarPlay) */}
+        <div className="flex items-center justify-between gap-1.5 shrink-0 min-h-[2.25rem]">
           <div className="flex items-center gap-2 min-w-0 flex-1">
-            <div
-              className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
-                isLightTheme
-                  ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
-                  : 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300'
-              }`}
-            >
-              <Trophy className="w-5 h-5" />
-            </div>
+            {activeMatch?.isLive ? (
+              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-rose-600 text-white text-[0.68rem] font-black shrink-0 whitespace-nowrap">
+                {activeMatch.matchMinute || 'LIVE'}
+              </span>
+            ) : (
+              <div
+                className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${
+                  isLightTheme
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
+                    : 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300'
+                }`}
+              >
+                <Trophy className="w-4 h-4" />
+              </div>
+            )}
 
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5 min-w-0">
-                {activeMatch?.isLive && (
-                  <span className="inline-flex items-center px-2 py-0.5 rounded bg-rose-600 text-white text-[0.7rem] font-black shrink-0">
-                    {activeMatch.matchMinute || 'LIVE'}
-                  </span>
-                )}
-                <h3 className={`text-sm sm:text-base font-black truncate ${theme.text}`}>
-                  {activeMatch
-                    ? `${activeMatch.homeTeam} ${activeScoreText} ${activeMatch.awayTeam}`
-                    : 'Bóng Đá Trực Tiếp BLV Việt'}
-                </h3>
-              </div>
-              <p className={`text-xs font-semibold truncate mt-0.5 ${theme.textSub}`}>
+              <h3 className={`text-xs sm:text-sm font-black truncate ${theme.text}`}>
                 {activeMatch
-                  ? `${activeMatch.league} • ${activeMatch.sourceLabel}${
-                      activeStream
-                        ? ` • ${useProxy || activeStream.needsProxy ? 'Proxy HLS' : 'CDN Trực tiếp'}`
-                        : ''
-                    }`
-                  : 'Chọn trận đấu bên phải để xem trực tiếp 4 nguồn BLV Tiếng Việt'}
+                  ? `${activeMatch.homeTeam} ${activeScoreText} ${activeMatch.awayTeam}`
+                  : 'Bóng Đá Trực Tiếp BLV Việt'}
+              </h3>
+              <p className={`text-[0.68rem] font-semibold truncate hidden sm:block short:hidden ${theme.textSub}`}>
+                {activeMatch
+                  ? `${activeMatch.league} • ${activeMatch.sourceLabel}`
+                  : '4 nguồn BLV Tiếng Việt'}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             {activeMatch && (
               <button
                 type="button"
@@ -626,22 +621,22 @@ export const FootballView: React.FC<FootballViewProps> = ({
                     const next = !v;
                     onNotifyToast(
                       next
-                        ? '🎧 Chế độ Chỉ nghe BLV (an toàn khi đang lái xe)'
-                        : '📺 Đã bật lại hình ảnh trận đấu'
+                        ? 'Chế độ Chỉ nghe BLV (an toàn khi đang lái xe)'
+                        : 'Đã bật lại hình ảnh trận đấu'
                     );
                     return next;
                   });
                 }}
                 aria-label={audioOnlyMode ? 'Hiện lại hình ảnh trận đấu' : 'Chỉ nghe bình luận viên'}
                 title={audioOnlyMode ? 'Bật lại hình' : 'Chỉ nghe BLV khi lái xe'}
-                className={`min-h-[2.5rem] px-2.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 active:scale-95 transition ${
+                className={`h-9 px-2.5 rounded-xl border text-xs font-extrabold whitespace-nowrap flex items-center gap-1 active:scale-95 transition ${
                   audioOnlyMode
                     ? 'bg-emerald-600 border-emerald-500 text-white'
                     : theme.iconBtn
                 }`}
               >
-                {audioOnlyMode ? <Tv className="w-4 h-4" /> : <Headphones className="w-4 h-4" />}
-                <span className="hidden sm:inline">{audioOnlyMode ? 'Xem hình' : 'Nghe BLV'}</span>
+                {audioOnlyMode ? <Tv className="w-3.5 h-3.5 shrink-0" /> : <Headphones className="w-3.5 h-3.5 shrink-0" />}
+                <span className="hidden xs:inline">{audioOnlyMode ? 'Hình' : 'BLV'}</span>
               </button>
             )}
 
@@ -652,13 +647,13 @@ export const FootballView: React.FC<FootballViewProps> = ({
                   setUseProxy((prev) => {
                     const next = !prev;
                     onNotifyToast(
-                      next ? '🛡️ Đã chuyển sang Proxy chống chặn CDN' : '⚡ Thử phát CDN trực tiếp'
+                      next ? 'Đã chuyển sang Proxy chống chặn CDN' : 'Thử phát CDN trực tiếp'
                     );
                     return next;
                   });
                 }}
                 title="Đổi giữa CDN trực tiếp và Proxy chống chặn"
-                className={`min-h-[2.5rem] px-2.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 active:scale-95 transition ${
+                className={`h-9 px-2.5 rounded-xl border text-xs font-extrabold whitespace-nowrap flex items-center gap-1 active:scale-95 transition ${
                   useProxy || activeStream.needsProxy
                     ? isLightTheme
                       ? 'bg-blue-600 border-blue-600 text-white'
@@ -666,8 +661,8 @@ export const FootballView: React.FC<FootballViewProps> = ({
                     : theme.iconBtn
                 }`}
               >
-                <Wifi className="w-4 h-4" />
-                <span className="hidden xs:inline">
+                <Wifi className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">
                   {useProxy || activeStream.needsProxy ? 'Proxy' : 'CDN'}
                 </span>
               </button>
@@ -678,7 +673,7 @@ export const FootballView: React.FC<FootballViewProps> = ({
               onClick={toggleFullscreen}
               aria-label={isFullscreen ? 'Thu gọn danh sách trận' : 'Xem bóng đá toàn màn hình'}
               title={isFullscreen ? 'Hiện danh sách trận' : 'Xem toàn màn hình'}
-              className={`w-10 h-10 rounded-xl border flex items-center justify-center active:scale-90 transition ${
+              className={`w-9 h-9 rounded-xl border flex items-center justify-center active:scale-90 transition ${
                 isLightTheme
                   ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-emerald-800'
                   : 'bg-white/10 hover:bg-white/20 border-white/15 text-emerald-300'
@@ -1017,9 +1012,9 @@ export const FootballView: React.FC<FootballViewProps> = ({
           )}
         </div>
 
-        {/* Thanh chọn nhanh BLV / Server của trận đang phát */}
+        {/* Thanh chọn nhanh BLV / Server + Điều khiển thu gọn thành 1 dải trên màn nhỏ */}
         {activeMatch && streams.length > 0 && (
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0 py-0.5">
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0">
             {streams.map((st, idx) => {
               const selected = idx === activeStreamIdx;
               return (
@@ -1031,9 +1026,9 @@ export const FootballView: React.FC<FootballViewProps> = ({
                     setUseProxy(Boolean(st.needsProxy));
                     setPlayError(null);
                   }}
-                  className={`min-h-[2.4rem] px-3 rounded-xl border text-xs font-extrabold whitespace-nowrap active:scale-95 transition ${
+                  className={`h-8 px-2.5 rounded-lg border text-[0.72rem] font-extrabold whitespace-nowrap active:scale-95 transition ${
                     selected
-                      ? 'bg-emerald-600 border-emerald-500 text-white shadow'
+                      ? 'bg-emerald-600 border-emerald-500 text-white shadow-sm'
                       : theme.chipIdle
                   }`}
                 >
@@ -1046,18 +1041,18 @@ export const FootballView: React.FC<FootballViewProps> = ({
 
         {/* Thanh điều khiển chính chuẩn cảm ứng VF5 */}
         <div className="flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={handleTogglePlay}
               disabled={!activeStream}
               aria-label={isPlaying ? 'Tạm dừng' : 'Phát'}
-              className={`w-12 h-12 rounded-full flex items-center justify-center active:scale-90 transition disabled:opacity-40 ${theme.primaryCta}`}
+              className={`w-10 h-10 rounded-full flex items-center justify-center active:scale-90 transition disabled:opacity-40 ${theme.primaryCta}`}
             >
               {isPlaying ? (
-                <Pause className={`w-5 h-5 ${theme.primaryCtaIcon}`} />
+                <Pause className={`w-4 h-4 ${theme.primaryCtaIcon}`} />
               ) : (
-                <Play className={`w-5 h-5 ml-0.5 ${theme.primaryCtaIcon}`} />
+                <Play className={`w-4 h-4 ml-0.5 ${theme.primaryCtaIcon}`} />
               )}
             </button>
 
@@ -1065,7 +1060,7 @@ export const FootballView: React.FC<FootballViewProps> = ({
               type="button"
               onClick={() => setIsMuted((m) => !m)}
               aria-label={isMuted ? 'Bật tiếng' : 'Tắt tiếng'}
-              className={`w-11 h-11 rounded-xl border flex items-center justify-center active:scale-90 transition ${
+              className={`w-9 h-9 rounded-xl border flex items-center justify-center active:scale-90 transition ${
                 isMuted
                   ? isLightTheme
                     ? 'bg-rose-50 border-rose-300 text-rose-600'
@@ -1073,7 +1068,7 @@ export const FootballView: React.FC<FootballViewProps> = ({
                   : theme.iconBtn
               }`}
             >
-              {isMuted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
+              {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
             </button>
 
             {activeMatch && (
@@ -1082,76 +1077,90 @@ export const FootballView: React.FC<FootballViewProps> = ({
                 onClick={() => handleSelectMatch(activeMatch)}
                 aria-label="Làm mới luồng trận đấu"
                 title="Lấy lại link luồng mới nhất"
-                className={`min-h-[2.75rem] px-3.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 active:scale-95 transition ${theme.iconBtn}`}
+                className={`h-9 px-2.5 rounded-xl border text-xs font-extrabold whitespace-nowrap flex items-center gap-1 active:scale-95 transition ${theme.iconBtn}`}
               >
-                <RefreshCw className={`w-4 h-4 ${isResolvingStreams ? 'animate-spin' : ''}`} />
-                <span className="hidden xs:inline">Làm mới luồng</span>
+                <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isResolvingStreams ? 'animate-spin' : ''}`} />
+                <span>Làm mới</span>
               </button>
             )}
           </div>
 
           {activeMatch && (
-            <div className={`text-xs font-bold truncate max-w-[45%] text-right ${theme.textMuted}`}>
+            <div className={`text-[0.72rem] font-bold whitespace-nowrap ${theme.textMuted}`}>
               {streams.length > 0
-                ? `${activeStreamIdx + 1}/${streams.length} luồng HLS`
+                ? `${activeStreamIdx + 1}/${streams.length} luồng`
                 : isResolvingStreams
-                ? 'Đang dò luồng...'
-                : 'Chưa mở luồng'}
+                ? 'Đang dò...'
+                : 'Chưa mở'}
             </div>
           )}
         </div>
       </div>
 
       {/* =====================================================================
-          2. TRUNG TÂM LỊCH THI ĐẤU & TRẬN ĐANG ĐẤU (44% chiều ngang)
+          2. TRUNG TÂM CHỌN TRẬN (Gọn, rộng tên đội, hiển thị 3-5 trận liền mạch!)
          ===================================================================== */}
       {!isFullscreen && (
         <div
-          className={`flex-1 min-w-0 min-h-[300px] car:min-h-0 car:h-full rounded-2xl sm:rounded-3xl border p-2.5 sm:p-3 flex flex-col gap-2 overflow-hidden ${theme.card}`}
+          className={`flex-1 min-w-0 min-h-[260px] car:min-h-0 car:h-full rounded-2xl sm:rounded-3xl border p-2 sm:p-2.5 flex flex-col gap-1.5 overflow-hidden ${theme.card}`}
         >
-          {/* Ô tìm đội bóng / giải đấu + nút Làm mới */}
+          {/* Thanh 1: Tìm nhanh + Toggle Đang đấu + Làm mới (gộp gọn trên 1 hàng!) */}
           <div className="flex items-center gap-1.5 shrink-0">
             <div className="relative flex-1 min-w-0">
               <Search
-                className={`w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none ${theme.textMuted}`}
+                className={`w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none ${theme.textMuted}`}
               />
               <input
                 type="search"
                 aria-label="Tìm đội bóng, giải đấu hoặc tên bình luận viên"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Tìm đội bóng, giải đấu, tên BLV..."
-                className={`w-full h-11 pl-9 pr-8 rounded-xl border text-sm font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${theme.input}`}
+                placeholder="Tìm đội / giải..."
+                className={`w-full h-9 pl-8 pr-7 rounded-xl border text-xs sm:text-sm font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${theme.input}`}
               />
               {searchQuery && (
                 <button
                   type="button"
                   onClick={() => setSearchQuery('')}
                   aria-label="Xóa từ khóa tìm trận"
-                  className={`w-8 h-8 rounded-full absolute right-1 top-1/2 -translate-y-1/2 flex items-center justify-center ${theme.textMuted}`}
+                  className={`w-6 h-6 rounded-full absolute right-1 top-1/2 -translate-y-1/2 flex items-center justify-center ${theme.textMuted}`}
                 >
-                  <X className="w-4 h-4" />
+                  <X className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
 
             <button
               type="button"
+              onClick={() => setStatusFilter((s) => (s === 'live' ? 'all' : 'live'))}
+              aria-pressed={statusFilter === 'live'}
+              title="Bật/tắt chỉ xem các trận đang đá"
+              className={`h-9 px-2.5 rounded-xl border text-xs font-black whitespace-nowrap flex items-center gap-1 shrink-0 active:scale-95 transition ${
+                statusFilter === 'live'
+                  ? 'bg-rose-600 border-rose-500 text-white shadow-sm'
+                  : theme.chipIdle
+              }`}
+            >
+              <Radio className="w-3.5 h-3.5 shrink-0" />
+              <span>Đang đá ({liveTotal})</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => {
-                onNotifyToast('⚽ Đang cập nhật tỷ số & trận đấu mới nhất...');
+                onNotifyToast('Đang cập nhật tỷ số & trận đấu mới nhất...');
                 loadMatches(selectedSource, true);
               }}
               aria-label="Cập nhật danh sách trận đấu"
-              title="Cập nhật tỷ số & lịch trực tiếp"
-              className={`h-11 px-3 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 shrink-0 active:scale-95 transition ${theme.iconBtn}`}
+              title={updatedLabel ? `Cập nhật lúc ${updatedLabel}` : 'Cập nhật tỷ số'}
+              className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 active:scale-95 transition ${theme.iconBtn}`}
             >
-              <RefreshCw className={`w-4 h-4 ${isLoadingList ? 'animate-spin' : ''}`} />
-              <span className="hidden sm:inline">{updatedLabel || 'Cập nhật'}</span>
+              <RefreshCw className={`w-3.5 h-3.5 ${isLoadingList ? 'animate-spin' : ''}`} />
             </button>
           </div>
 
-          {/* Bộ chọn nguồn 4 nhà đài BLV Tiếng Việt */}
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0 pb-0.5">
+          {/* Thanh 2: Bộ chọn nguồn 4 nhà đài (1 hàng cuộn ngang siêu gọn) */}
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0">
             {FOOTBALL_SOURCES.map((src) => {
               const active = selectedSource === src.id;
               const stat = src.id !== 'all' ? sourceStats[src.id] : null;
@@ -1160,93 +1169,60 @@ export const FootballView: React.FC<FootballViewProps> = ({
                   key={src.id}
                   type="button"
                   onClick={() => setSelectedSource(src.id)}
-                  className={`min-h-[2.35rem] px-3 rounded-full text-xs font-extrabold whitespace-nowrap border active:scale-95 transition ${
+                  className={`h-7 px-2.5 rounded-full text-[0.72rem] font-extrabold whitespace-nowrap border active:scale-95 transition shrink-0 ${
                     active
-                      ? 'bg-emerald-600 text-white border-emerald-600 shadow'
+                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
                       : theme.chipIdle
                   }`}
                 >
                   {src.shortLabel}
-                  {stat && stat.ok ? ` (${stat.count})` : ''}
+                  {stat && stat.ok ? ` (${stat.count})` : src.id === 'all' && matches.length > 0 ? ` (${matches.length})` : ''}
                 </button>
               );
             })}
           </div>
 
-          {/* Thanh lọc Trực tiếp vs Tất cả trận */}
-          <div
-            className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border shrink-0 ${theme.well}`}
-          >
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setStatusFilter('all')}
-                className={`min-h-[2.15rem] px-3 rounded-full border text-xs font-extrabold active:scale-95 transition ${
-                  statusFilter === 'all' ? theme.chipActive : theme.chipIdle
-                }`}
-              >
-                Tất cả ({matches.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setStatusFilter('live')}
-                className={`min-h-[2.15rem] px-3 rounded-full border text-xs font-extrabold flex items-center gap-1.5 active:scale-95 transition ${
-                  statusFilter === 'live'
-                    ? 'bg-rose-600 border-rose-500 text-white shadow'
-                    : theme.chipIdle
-                }`}
-              >
-                <Radio className="w-3.5 h-3.5 shrink-0" />
-                <span>Đang đấu ({liveTotal})</span>
-              </button>
-            </div>
-
-            <span className={`text-xs font-bold truncate ${theme.textMuted}`}>
-              {displayedMatches.length} trận
-            </span>
-          </div>
-
-          {/* Danh sách thẻ trận đấu */}
-          <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar space-y-2 pr-0.5 pb-1">
+          {/* Danh sách thẻ trận đấu — Bố cục Scoreboard 2 dòng rộng ngang, đọc trọn tên đội & xem 3-4 trận cùng lúc! */}
+          <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar space-y-1.5 pr-0.5 pb-1">
             {isLoadingList && matches.length === 0 ? (
-              <div className="h-full flex flex-col items-center justify-center gap-2 py-10 text-center">
-                <Loader2 className="w-8 h-8 text-emerald-500 animate-spin" />
-                <p className={`text-sm font-bold ${theme.textSub}`}>
-                  Đang tải lịch bóng đá trực tiếp từ 4 nguồn BLV...
+              <div className="h-full flex flex-col items-center justify-center gap-2 py-8 text-center">
+                <Loader2 className="w-7 h-7 text-emerald-500 animate-spin" />
+                <p className={`text-xs sm:text-sm font-bold ${theme.textSub}`}>
+                  Đang tải lịch bóng đá 4 nguồn BLV...
                 </p>
               </div>
             ) : listError && matches.length === 0 ? (
               <div
-                className={`p-4 rounded-2xl border text-center space-y-2.5 ${
+                className={`p-4 rounded-2xl border text-center space-y-2 ${
                   isLightTheme
                     ? 'bg-rose-50 border-rose-300'
                     : 'bg-rose-500/15 border-rose-400/35'
                 }`}
               >
-                <AlertCircle className="w-8 h-8 text-rose-500 mx-auto" />
-                <p className={`text-sm font-bold ${theme.text}`}>{listError}</p>
+                <AlertCircle className="w-7 h-7 text-rose-500 mx-auto" />
+                <p className={`text-xs sm:text-sm font-bold ${theme.text}`}>{listError}</p>
                 <button
                   type="button"
                   onClick={() => loadMatches(selectedSource, true)}
-                  className={`min-h-[2.6rem] px-4 rounded-full text-xs font-extrabold active:scale-95 ${theme.primaryCta}`}
+                  className={`min-h-[2.4rem] px-4 rounded-full text-xs font-extrabold active:scale-95 ${theme.primaryCta}`}
                 >
                   Thử tải lại
                 </button>
               </div>
             ) : displayedMatches.length === 0 ? (
-              <div className={`py-10 text-center space-y-2.5 text-sm font-bold ${theme.textMuted}`}>
+              <div className={`py-8 text-center space-y-2 text-xs sm:text-sm font-bold ${theme.textMuted}`}>
                 <p>
                   {statusFilter === 'live'
-                    ? 'Hiện chưa có trận nào đang lăn bóng ở nguồn này.'
-                    : 'Không tìm thấy trận đấu phù hợp với từ khóa.'}
+                    ? 'Chưa có trận nào đang lăn bóng ở nguồn này.'
+                    : 'Không tìm thấy trận đấu phù hợp.'}
                 </p>
                 {statusFilter === 'live' && (
                   <button
                     type="button"
                     onClick={() => setStatusFilter('all')}
-                    className={`min-h-[2.5rem] px-4 rounded-full border text-xs font-extrabold ${theme.iconBtn}`}
+                    className={`min-h-[2.3rem] px-4 rounded-full border text-xs font-extrabold ${theme.iconBtn}`}
                   >
-                    Xem toàn bộ lịch hôm nay
+                    Xem toàn bộ {matches.length} trận hôm nay
                   </button>
                 )}
               </div>
@@ -1259,100 +1235,101 @@ export const FootballView: React.FC<FootballViewProps> = ({
                     key={m.id}
                     type="button"
                     onClick={() => handleSelectMatch(m)}
-                    className={`w-full text-left rounded-2xl border p-2.5 sm:p-3 space-y-2 active:scale-[0.99] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                    className={`w-full text-left rounded-xl border px-2.5 py-2 flex items-center gap-2.5 active:scale-[0.99] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                       isSelected ? theme.itemActive : theme.itemIdle
                     }`}
                   >
-                    {/* Hàng trên: Giải đấu + Trạng thái LIVE / Giờ đá + Nguồn */}
-                    <div className="flex items-center justify-between gap-2 text-[0.7rem] font-extrabold">
-                      <span className={`truncate flex-1 ${theme.textSub}`}>{m.league}</span>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {m.isLive ? (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-rose-600 text-white font-black">
-                            {m.matchMinute || 'LIVE'}
+                    {/* Trái: 2 đội xếp dọc — tên đội rộng tối đa, không bao giờ bị cắt còn 2 chữ! */}
+                    <div className="flex-1 min-w-0 space-y-1">
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                          <TeamCrest
+                            src={m.homeLogo}
+                            name={m.homeTeam}
+                            sizeClass="w-5 h-5"
+                            isLightTheme={isLightTheme}
+                          />
+                          <span className={`text-xs sm:text-sm font-black truncate ${theme.text}`}>
+                            {m.homeTeam}
                           </span>
-                        ) : (
-                          <span className={`font-mono font-bold ${theme.textMuted}`}>
-                            {m.kickoffTime || 'Sắp đá'}
-                          </span>
-                        )}
+                        </div>
                         <span
-                          className={`px-2 py-0.5 rounded-full border text-[0.65rem] font-black ${getFootballSourceBadge(
-                            m.source,
-                            isLightTheme
-                          )}`}
-                        >
-                          {m.sourceLabel}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Hàng giữa: Đội nhà — Tỷ số / VS — Đội khách */}
-                    <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
-                      <div className="flex items-center justify-end gap-2 min-w-0">
-                        <span
-                          className={`text-xs sm:text-sm font-black truncate text-right ${theme.text}`}
-                        >
-                          {m.homeTeam}
-                        </span>
-                        <TeamCrest
-                          src={m.homeLogo}
-                          name={m.homeTeam}
-                          sizeClass="w-7 h-7"
-                          isLightTheme={isLightTheme}
-                        />
-                      </div>
-
-                      <div
-                        className={`px-2.5 py-1 rounded-xl font-mono tabular-nums text-xs sm:text-sm font-black text-center min-w-[3.4rem] ${
-                          m.isLive
-                            ? 'bg-emerald-600 text-white'
-                            : isLightTheme
-                            ? 'bg-slate-200 text-slate-800'
-                            : 'bg-white/10 text-slate-200'
-                        }`}
-                      >
-                        {hasScore ? `${m.homeScore} - ${m.awayScore}` : 'VS'}
-                      </div>
-
-                      <div className="flex items-center justify-start gap-2 min-w-0">
-                        <TeamCrest
-                          src={m.awayLogo}
-                          name={m.awayTeam}
-                          sizeClass="w-7 h-7"
-                          isLightTheme={isLightTheme}
-                        />
-                        <span
-                          className={`text-xs sm:text-sm font-black truncate text-left ${theme.text}`}
-                        >
-                          {m.awayTeam}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Hàng dưới: BLV / Số luồng */}
-                    {(m.blvNames.length > 0 || m.streamCount > 0) && (
-                      <div className={`flex items-center justify-between gap-2 text-[0.72rem] font-semibold ${theme.textMuted}`}>
-                        <span className="truncate">
-                          {m.blvNames.length > 0
-                            ? `BLV: ${m.blvNames.slice(0, 3).join(', ')}`
-                            : `${m.streamCount} luồng trực tiếp`}
-                        </span>
-                        <span
-                          className={`shrink-0 font-extrabold ${
-                            isSelected
+                          className={`font-mono tabular-nums text-xs sm:text-sm font-black shrink-0 ${
+                            m.isLive
                               ? isLightTheme
-                                ? 'text-blue-700'
-                                : 'text-sky-300'
-                              : isLightTheme
-                              ? 'text-emerald-700'
-                              : 'text-emerald-300'
+                                ? 'text-emerald-700'
+                                : 'text-emerald-400'
+                              : theme.text
                           }`}
                         >
-                          {isSelected ? 'Đang xem' : 'Xem ngay →'}
+                          {hasScore ? m.homeScore : '-'}
                         </span>
                       </div>
-                    )}
+
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                          <TeamCrest
+                            src={m.awayLogo}
+                            name={m.awayTeam}
+                            sizeClass="w-5 h-5"
+                            isLightTheme={isLightTheme}
+                          />
+                          <span className={`text-xs sm:text-sm font-black truncate ${theme.text}`}>
+                            {m.awayTeam}
+                          </span>
+                        </div>
+                        <span
+                          className={`font-mono tabular-nums text-xs sm:text-sm font-black shrink-0 ${
+                            m.isLive
+                              ? isLightTheme
+                                ? 'text-emerald-700'
+                                : 'text-emerald-400'
+                              : theme.text
+                          }`}
+                        >
+                          {hasScore ? m.awayScore : '-'}
+                        </span>
+                      </div>
+
+                      <div className={`flex items-center gap-1.5 text-[0.68rem] font-semibold truncate ${theme.textMuted}`}>
+                        <span className="truncate">{m.league}</span>
+                        {m.blvNames.length > 0 && (
+                          <span className="truncate max-w-[45%] shrink-0">• BLV {m.blvNames[0]}</span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Phải: Trạng thái LIVE/Giờ + Nguồn + Nhãn đang phát */}
+                    <div className="shrink-0 flex flex-col items-end justify-center gap-1">
+                      {m.isLive ? (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-rose-600 text-white text-[0.68rem] font-black whitespace-nowrap">
+                          {m.matchMinute || 'LIVE'}
+                        </span>
+                      ) : (
+                        <span className={`font-mono text-[0.7rem] font-bold whitespace-nowrap ${theme.textMuted}`}>
+                          {m.kickoffTime || 'Sắp đá'}
+                        </span>
+                      )}
+                      <span
+                        className={`px-1.5 py-0.5 rounded-md border text-[0.64rem] font-black whitespace-nowrap ${getFootballSourceBadge(
+                          m.source,
+                          isLightTheme
+                        )}`}
+                      >
+                        {m.sourceLabel}
+                      </span>
+                      {isSelected && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded-md text-[0.64rem] font-black whitespace-nowrap ${
+                            isLightTheme
+                              ? 'bg-blue-100 text-blue-700'
+                              : 'bg-sky-500/20 text-sky-300'
+                          }`}
+                        >
+                          Đang phát
+                        </span>
+                      )}
+                    </div>
                   </button>
                 );
               })

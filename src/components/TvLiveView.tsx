@@ -75,7 +75,7 @@ const PingBadge: React.FC<{
             : 'bg-sky-500/15 border-sky-400/35 text-sky-300'
         }`}
       >
-        <span className="w-1.5 h-1.5 rounded-full bg-current animate-ping" />
+        <Loader2 className="w-2.5 h-2.5 animate-spin motion-reduce:animate-none" />
         <span>...</span>
       </span>
     );
@@ -327,18 +327,18 @@ export const TvLiveView: React.FC<TvLiveViewProps> = ({
       className="flex-1 min-h-0 h-full w-full max-w-[1960px] mx-auto flex flex-col car:flex-row gap-2.5 short:gap-2 overflow-y-auto car:overflow-hidden no-scrollbar"
     >
       {/* =====================================================================
-          1. KHUNG PHÁT TV / RADIO TRỰC TIẾP (56% chiều ngang hoặc 100% Toàn màn hình)
+          1. KHUNG PHÁT TV / RADIO TRỰC TIẾP (50% chiều ngang hoặc 100% Toàn màn hình)
          ===================================================================== */}
       <div
-        className={`flex flex-col min-h-0 rounded-2xl sm:rounded-3xl border p-2.5 sm:p-3 gap-2 ${theme.card} ${
+        className={`flex flex-col min-h-0 rounded-2xl sm:rounded-3xl border p-2 sm:p-2.5 gap-1.5 ${theme.card} ${
           isTvFullscreen
             ? 'flex-1 w-full h-full'
-            : 'w-full car:w-[54%] lg:w-[56%] shrink-0 car:h-full'
+            : 'w-full car:w-[50%] lg:w-[52%] shrink-0 car:h-full'
         }`}
       >
-        {/* Thanh tiêu đề kênh đang xem */}
-        <div className="flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+        {/* Thanh tiêu đề kênh đang xem (1 dòng gọn không chiếm chiều cao video trên màn CarPlay) */}
+        <div className="flex items-center justify-between gap-1.5 shrink-0 min-h-[2.25rem]">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             {activeChannel?.logo && !failedLogos[activeChannel.id] ? (
               <img
                 src={activeChannel.logo}
@@ -346,63 +346,58 @@ export const TvLiveView: React.FC<TvLiveViewProps> = ({
                 onError={() =>
                   setFailedLogos((prev) => ({ ...prev, [activeChannel.id]: true }))
                 }
-                className={`w-10 h-10 rounded-xl object-contain p-1 shrink-0 border ${
+                className={`w-8 h-8 rounded-lg object-contain p-0.5 shrink-0 border ${
                   isLightTheme ? 'bg-slate-900 border-slate-300' : 'bg-black/60 border-white/15'
                 }`}
               />
             ) : (
               <div
-                className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
+                className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${
                   isLightTheme
                     ? 'bg-blue-50 border-blue-200 text-blue-700'
                     : 'bg-sky-500/20 border-sky-400/40 text-sky-300'
                 }`}
               >
                 {activeChannel?.isRadio ? (
-                  <Radio className="w-5 h-5" />
+                  <Radio className="w-4 h-4" />
                 ) : activeChannel?.isVod ? (
-                  <Film className="w-5 h-5" />
+                  <Film className="w-4 h-4" />
                 ) : (
-                  <Tv className="w-5 h-5" />
+                  <Tv className="w-4 h-4" />
                 )}
               </div>
             )}
 
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[0.65rem] font-black uppercase tracking-wider shrink-0">
-                  <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-rose-600 text-white text-[0.65rem] font-black uppercase shrink-0">
                   {activeChannel?.isVod ? 'PHIM' : activeChannel?.isRadio ? 'RADIO' : 'LIVE'}
                 </span>
-                <h3 className={`text-sm sm:text-base font-black truncate ${theme.text}`}>
+                <h3 className={`text-xs sm:text-sm font-black truncate ${theme.text}`}>
                   {activeChannel ? activeChannel.name : 'Truyền hình & Radio VF5'}
                 </h3>
                 {activeChannel && (
                   <PingBadge ping={activePing} isLightTheme={isLightTheme} compact />
                 )}
               </div>
-              <p className={`text-xs font-semibold truncate mt-0.5 ${theme.textSub}`}>
+              <p className={`text-[0.68rem] font-semibold truncate hidden sm:block short:hidden ${theme.textSub}`}>
                 {activeChannel
-                  ? `${activeChannel.group}${
-                      activeChannel.manifestType === 'mpd' ? ' • DASH ClearKey' : ''
-                    } • ${
-                      playerStatus.streamMode === 'proxy'
-                        ? 'Proxy chống chặn CORS'
-                        : 'CDN trực tiếp'
+                  ? `${activeChannel.group} • ${
+                      playerStatus.streamMode === 'proxy' ? 'Proxy' : 'CDN trực tiếp'
                     }`
                   : 'Chọn kênh bên phải để phát ngay'}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             {activeChannel && (
               <button
                 type="button"
                 onClick={() => toggleFavoriteChannel(activeChannel)}
                 aria-label={isCurrentFav ? 'Bỏ yêu thích kênh' : 'Lưu kênh yêu thích'}
                 title={isCurrentFav ? 'Bỏ khỏi Yêu thích' : 'Lưu kênh Yêu thích'}
-                className={`w-10 h-10 rounded-xl border flex items-center justify-center active:scale-90 transition ${
+                className={`w-9 h-9 rounded-xl border flex items-center justify-center active:scale-90 transition ${
                   isCurrentFav
                     ? 'bg-amber-400 border-amber-400 text-slate-950'
                     : theme.iconBtn
@@ -417,7 +412,7 @@ export const TvLiveView: React.FC<TvLiveViewProps> = ({
                 type="button"
                 onClick={switchStreamMode}
                 title="Đổi giữa phát CDN trực tiếp và Proxy chống chặn"
-                className={`min-h-[2.5rem] px-2.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 active:scale-95 transition ${
+                className={`h-9 px-2.5 rounded-xl border text-xs font-extrabold whitespace-nowrap flex items-center gap-1 active:scale-95 transition ${
                   playerStatus.streamMode === 'proxy'
                     ? isLightTheme
                       ? 'bg-blue-600 border-blue-600 text-white'
@@ -425,8 +420,8 @@ export const TvLiveView: React.FC<TvLiveViewProps> = ({
                     : theme.iconBtn
                 }`}
               >
-                <Wifi className="w-4 h-4" />
-                <span className="hidden xs:inline">
+                <Wifi className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">
                   {playerStatus.streamMode === 'proxy' ? 'Proxy' : 'CDN'}
                 </span>
               </button>
@@ -437,7 +432,7 @@ export const TvLiveView: React.FC<TvLiveViewProps> = ({
               onClick={handleToggleTvFullscreen}
               aria-label={isTvFullscreen ? 'Thu gọn danh sách kênh' : 'Xem TV toàn màn hình'}
               title={isTvFullscreen ? 'Hiện danh sách kênh' : 'Xem toàn màn hình'}
-              className={`w-10 h-10 rounded-xl border flex items-center justify-center active:scale-90 transition ${
+              className={`w-9 h-9 rounded-xl border flex items-center justify-center active:scale-90 transition ${
                 isLightTheme
                   ? 'bg-blue-50 hover:bg-blue-100 border-blue-200 text-blue-700'
                   : 'bg-white/10 hover:bg-white/20 border-white/15 text-sky-300'
@@ -465,38 +460,40 @@ export const TvLiveView: React.FC<TvLiveViewProps> = ({
           }
         />
 
-        {/* Thanh điều khiển TV chuẩn cảm ứng ô tô */}
-        <div className="flex items-center justify-between gap-2 shrink-0 pt-0.5">
-          <div className="flex items-center gap-2">
+        {/* Thanh điều khiển TV gọn gàng chuẩn cảm ứng ô tô */}
+        <div className="flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => handleZapChannel(-1)}
-              className={`min-h-[2.75rem] px-3.5 rounded-xl border text-xs font-extrabold flex items-center gap-1 active:scale-95 transition ${theme.iconBtn}`}
+              aria-label="Kênh trước"
+              className={`h-9 px-2.5 rounded-xl border text-xs font-extrabold whitespace-nowrap flex items-center gap-1 active:scale-95 transition ${theme.iconBtn}`}
             >
-              <ChevronLeft className="w-5 h-5" />
-              <span className="hidden xs:inline">Kênh trước</span>
+              <ChevronLeft className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">Trước</span>
             </button>
 
             <button
               type="button"
               onClick={() => togglePlay(onPauseMusic)}
               aria-label={playerStatus.isPlaying ? 'Tạm dừng' : 'Phát'}
-              className={`w-12 h-12 rounded-full flex items-center justify-center active:scale-90 transition ${theme.primaryCta}`}
+              className={`w-10 h-10 rounded-full flex items-center justify-center active:scale-90 transition ${theme.primaryCta}`}
             >
               {playerStatus.isPlaying ? (
-                <Pause className={`w-5 h-5 ${theme.primaryCtaIcon}`} />
+                <Pause className={`w-4 h-4 ${theme.primaryCtaIcon}`} />
               ) : (
-                <Play className={`w-5 h-5 ml-0.5 ${theme.primaryCtaIcon}`} />
+                <Play className={`w-4 h-4 ml-0.5 ${theme.primaryCtaIcon}`} />
               )}
             </button>
 
             <button
               type="button"
               onClick={() => handleZapChannel(1)}
-              className={`min-h-[2.75rem] px-3.5 rounded-xl border text-xs font-extrabold flex items-center gap-1 active:scale-95 transition ${theme.iconBtn}`}
+              aria-label="Kênh sau"
+              className={`h-9 px-2.5 rounded-xl border text-xs font-extrabold whitespace-nowrap flex items-center gap-1 active:scale-95 transition ${theme.iconBtn}`}
             >
-              <span className="hidden xs:inline">Kênh sau</span>
-              <ChevronRight className="w-5 h-5" />
+              <span className="hidden sm:inline">Sau</span>
+              <ChevronRight className="w-4 h-4 shrink-0" />
             </button>
           </div>
 
@@ -505,7 +502,7 @@ export const TvLiveView: React.FC<TvLiveViewProps> = ({
               type="button"
               onClick={toggleMute}
               aria-label={isMuted ? 'Bật tiếng' : 'Tắt tiếng'}
-              className={`w-11 h-11 rounded-xl border flex items-center justify-center active:scale-90 transition ${
+              className={`w-9 h-9 rounded-xl border flex items-center justify-center active:scale-90 transition ${
                 isMuted
                   ? isLightTheme
                     ? 'bg-rose-50 border-rose-300 text-rose-600'
@@ -513,7 +510,7 @@ export const TvLiveView: React.FC<TvLiveViewProps> = ({
                   : theme.iconBtn
               }`}
             >
-              {isMuted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
+              {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
             </button>
 
             {activeChannel && (
@@ -522,17 +519,17 @@ export const TvLiveView: React.FC<TvLiveViewProps> = ({
                 onClick={reloadStream}
                 aria-label="Tải lại luồng kênh"
                 title="Tải lại kênh hiện tại"
-                className={`w-11 h-11 rounded-xl border flex items-center justify-center active:scale-90 transition ${theme.iconBtn}`}
+                className={`w-9 h-9 rounded-xl border flex items-center justify-center active:scale-90 transition ${theme.iconBtn}`}
               >
                 <RefreshCw
-                  className={`w-5 h-5 ${playerStatus.isResolving ? 'animate-spin' : ''}`}
+                  className={`w-4 h-4 ${playerStatus.isResolving ? 'animate-spin' : ''}`}
                 />
               </button>
             )}
 
             {activeChannelIndex >= 0 && (
               <span
-                className={`hidden sm:inline text-xs font-mono font-bold px-2 ${theme.textMuted}`}
+                className={`hidden sm:inline text-xs font-mono font-bold px-1.5 ${theme.textMuted}`}
               >
                 {activeChannelIndex + 1}/{displayedChannels.length}
               </span>
@@ -546,32 +543,83 @@ export const TvLiveView: React.FC<TvLiveViewProps> = ({
          ===================================================================== */}
       {!isTvFullscreen && (
         <div
-          className={`tv-list-cq flex-1 min-w-0 min-h-[280px] car:min-h-0 car:h-full rounded-2xl sm:rounded-3xl border p-2.5 sm:p-3 flex flex-col gap-2 overflow-hidden ${theme.card}`}
+          className={`tv-list-cq flex-1 min-w-0 min-h-[260px] car:min-h-0 car:h-full rounded-2xl sm:rounded-3xl border p-2 sm:p-2.5 flex flex-col gap-1.5 overflow-hidden ${theme.card}`}
         >
-          {/* Ô tìm kiếm kênh + Nút đổi nguồn M3U8 */}
-          <div className="flex items-center gap-1.5 shrink-0">
+          {/* Thanh 1: Tìm kiếm kênh + Chỉ Live + Ping + M3U gọn 1 hàng */}
+          <div className="flex items-center gap-1 shrink-0">
             <div className="relative flex-1 min-w-0">
               <Search
-                className={`w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none ${theme.textMuted}`}
+                className={`w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none ${theme.textMuted}`}
               />
               <input
                 type="search"
+                aria-label="Tìm kênh truyền hình hoặc radio"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Tìm kênh (vtv3, vov giao thong, tv360...)"
-                className={`w-full h-11 pl-9 pr-8 rounded-xl border text-sm font-bold focus:outline-none ${theme.input}`}
+                placeholder="Tìm kênh (vtv3, vov...)"
+                className={`w-full h-9 pl-8 pr-7 rounded-xl border text-xs sm:text-sm font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${theme.input}`}
               />
               {searchQuery && (
                 <button
                   type="button"
                   onClick={() => setSearchQuery('')}
                   aria-label="Xóa tìm kiếm kênh"
-                  className={`w-8 h-8 rounded-full absolute right-1 top-1/2 -translate-y-1/2 flex items-center justify-center ${theme.textMuted}`}
+                  className={`w-6 h-6 rounded-full absolute right-1 top-1/2 -translate-y-1/2 flex items-center justify-center ${theme.textMuted}`}
                 >
-                  <X className="w-4 h-4" />
+                  <X className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
+
+            {playlist && baseChannels.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setOnlyLiveFilter((v) => !v)}
+                title={`Lọc kênh đang Live (${pingSummary.live} Live / ${pingSummary.dead} Off)`}
+                className={`h-9 px-2.5 rounded-xl border text-xs font-extrabold whitespace-nowrap shrink-0 active:scale-95 transition ${
+                  onlyLiveFilter
+                    ? isLightTheme
+                      ? 'bg-emerald-600 border-emerald-600 text-white'
+                      : 'bg-emerald-500 border-emerald-400 text-slate-950'
+                    : theme.chipIdle
+                }`}
+              >
+                Live ({pingSummary.live})
+              </button>
+            )}
+
+            {playlist && baseChannels.length > 0 && (
+              isPinging ? (
+                <button
+                  type="button"
+                  onClick={cancelPing}
+                  aria-label="Dừng quét Ping"
+                  title="Dừng quét Ping"
+                  className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 active:scale-95 transition ${
+                    isLightTheme
+                      ? 'bg-rose-100 border-rose-300 text-rose-700'
+                      : 'bg-rose-500/25 border-rose-400/50 text-rose-200'
+                  }`}
+                >
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onNotifyToast(
+                      `Đang kiểm tra tín hiệu ${Math.min(baseChannels.length, 120)} kênh...`
+                    );
+                    pingChannels(baseChannels, true);
+                  }}
+                  aria-label="Quét Ping tín hiệu kênh"
+                  title="Quét lại tín hiệu Live / Off"
+                  className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 active:scale-95 transition ${theme.iconBtn}`}
+                >
+                  <Activity className="w-3.5 h-3.5" />
+                </button>
+              )
+            )}
 
             <button
               type="button"
@@ -579,8 +627,9 @@ export const TvLiveView: React.FC<TvLiveViewProps> = ({
                 setCustomUrlInput(playlistUrl);
                 setShowSourceModal((v) => !v);
               }}
+              aria-label="Cấu hình link danh sách M3U8"
               title="Cấu hình link danh sách M3U8"
-              className={`h-11 px-3 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 shrink-0 active:scale-95 transition ${
+              className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 active:scale-95 transition ${
                 showSourceModal
                   ? isLightTheme
                     ? 'bg-blue-600 text-white border-blue-600'
@@ -589,7 +638,6 @@ export const TvLiveView: React.FC<TvLiveViewProps> = ({
               }`}
             >
               <Settings2 className="w-4 h-4" />
-              <span className="hidden sm:inline">M3U</span>
             </button>
           </div>
 
@@ -601,7 +649,7 @@ export const TvLiveView: React.FC<TvLiveViewProps> = ({
                 const cleaned = customUrlInput.trim() || DEFAULT_TV_PLAYLIST_URL;
                 setPlaylistUrl(cleaned);
                 setShowSourceModal(false);
-                onNotifyToast('📺 Đang nạp danh sách kênh M3U mới...');
+                onNotifyToast('Đang nạp danh sách kênh M3U mới...');
               }}
               className={`p-3 rounded-xl border space-y-2 shrink-0 ${
                 isLightTheme
@@ -625,10 +673,11 @@ export const TvLiveView: React.FC<TvLiveViewProps> = ({
               <div className="flex items-center gap-1.5">
                 <input
                   type="url"
+                  aria-label="Đường dẫn danh sách kênh M3U hoặc M3U8"
                   value={customUrlInput}
                   onChange={(e) => setCustomUrlInput(e.target.value)}
                   placeholder="https://tinyurl.com/vmt47"
-                  className={`flex-1 min-w-0 h-10 px-3 rounded-xl border text-xs font-mono focus:outline-none ${theme.input}`}
+                  className={`flex-1 min-w-0 h-10 px-3 rounded-xl border text-xs font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${theme.input}`}
                 />
                 <button
                   type="submit"
@@ -657,12 +706,12 @@ export const TvLiveView: React.FC<TvLiveViewProps> = ({
             </form>
           )}
 
-          {/* Thanh nhóm kênh ngang */}
+          {/* Thanh nhóm kênh ngang gọn 1 hàng */}
           {!searchQuery.trim() && (
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0 pb-0.5">
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0">
               {[
-                { id: '__popular__', label: '🔥 Phổ biến' },
-                { id: '__favorites__', label: `⭐ Yêu thích (${favoriteKeys.length})` },
+                { id: '__popular__', label: 'Phổ biến' },
+                { id: '__favorites__', label: `Yêu thích (${favoriteKeys.length})` },
                 ...(playlist?.groups.map((g) => ({
                   id: g.name,
                   label: `${g.name} (${g.count})`,
@@ -677,11 +726,11 @@ export const TvLiveView: React.FC<TvLiveViewProps> = ({
                     key={tab.id}
                     type="button"
                     onClick={() => setSelectedGroup(tab.id)}
-                    className={`min-h-[2.35rem] px-3 rounded-full text-xs font-extrabold whitespace-nowrap border active:scale-95 transition ${
+                    className={`h-7 px-2.5 rounded-full text-[0.72rem] font-extrabold whitespace-nowrap border active:scale-95 transition shrink-0 ${
                       active
                         ? isLightTheme
-                          ? 'bg-blue-600 text-white border-blue-600 shadow'
-                          : 'bg-sky-400 text-slate-950 border-sky-300 shadow'
+                          ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                          : 'bg-sky-400 text-slate-950 border-sky-300 shadow-sm'
                         : theme.chipIdle
                     }`}
                   >
@@ -689,89 +738,6 @@ export const TvLiveView: React.FC<TvLiveViewProps> = ({
                   </button>
                 );
               })}
-            </div>
-          )}
-
-          {/* Thanh trạng thái Ping Live & nút quét Ping thủ công */}
-          {playlist && baseChannels.length > 0 && (
-            <div
-              className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border shrink-0 ${theme.well}`}
-            >
-              <div className="flex items-center gap-2.5 min-w-0 text-xs font-extrabold">
-                <span
-                  className={`inline-flex items-center gap-1 ${
-                    isLightTheme ? 'text-emerald-700' : 'text-emerald-300'
-                  }`}
-                >
-                  <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                  <span>{pingSummary.live} Live</span>
-                </span>
-                <span
-                  className={`inline-flex items-center gap-1 ${
-                    isLightTheme ? 'text-rose-700' : 'text-rose-300'
-                  }`}
-                >
-                  <span className="w-2 h-2 rounded-full bg-rose-500" />
-                  <span>{pingSummary.dead} Off</span>
-                </span>
-                {pingSummary.checking > 0 && (
-                  <span className={`truncate ${theme.textMuted}`}>
-                    ({pingSummary.checking}...)
-                  </span>
-                )}
-              </div>
-
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setOnlyLiveFilter((v) => !v)}
-                  title="Tùy chọn chỉ lọc kênh đang Live (mặc định tắt để hiện 100% kênh)"
-                  className={`min-h-[2.15rem] px-3 rounded-full border text-xs font-extrabold active:scale-95 transition ${
-                    onlyLiveFilter
-                      ? isLightTheme
-                        ? 'bg-emerald-600 border-emerald-600 text-white'
-                        : 'bg-emerald-500 border-emerald-400 text-slate-950'
-                      : theme.chipIdle
-                  }`}
-                >
-                  Chỉ Live
-                </button>
-
-                {isPinging ? (
-                  <button
-                    type="button"
-                    onClick={cancelPing}
-                    title="Dừng quét Ping"
-                    className={`min-h-[2.15rem] px-3 rounded-full border text-xs font-extrabold flex items-center gap-1.5 active:scale-95 transition ${
-                      isLightTheme
-                        ? 'bg-rose-100 border-rose-300 text-rose-700'
-                        : 'bg-rose-500/25 border-rose-400/50 text-rose-200'
-                    }`}
-                  >
-                    <Square className="w-3 h-3 fill-current" />
-                    <span>Dừng</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onNotifyToast(
-                        `📡 Đang kiểm tra tín hiệu ${Math.min(baseChannels.length, 120)} kênh...`
-                      );
-                      pingChannels(baseChannels, true);
-                    }}
-                    title="Quét lại tín hiệu Live / Off của danh sách hiện tại"
-                    className={`min-h-[2.15rem] px-3 rounded-full border text-xs font-extrabold flex items-center gap-1.5 active:scale-95 transition ${
-                      isLightTheme
-                        ? 'bg-blue-50 hover:bg-blue-100 border-blue-300 text-blue-700'
-                        : 'bg-sky-500/20 hover:bg-sky-500/35 border-sky-400/45 text-sky-200'
-                    }`}
-                  >
-                    <Activity className="w-3.5 h-3.5" />
-                    <span>Ping</span>
-                  </button>
-                )}
-              </div>
             </div>
           )}
 
@@ -808,7 +774,7 @@ export const TvLiveView: React.FC<TvLiveViewProps> = ({
                   {onlyLiveFilter
                     ? 'Chưa có kênh Live nào trong nhóm này (hoặc đang ping).'
                     : selectedGroup === '__favorites__'
-                    ? 'Chưa có kênh yêu thích — bấm biểu tượng ⭐ cạnh tên kênh để lưu nhanh.'
+                    ? 'Chưa có kênh yêu thích — bấm biểu tượng ngôi sao cạnh tên kênh để lưu nhanh.'
                     : 'Không tìm thấy kênh phù hợp.'}
                 </p>
                 {onlyLiveFilter && (
