@@ -32,14 +32,40 @@ html[data-turbo='1'] [class*='backdrop-blur'] {
   backdrop-filter: none !important;
 }
 
+/* Apple CarPlay left system bar (APTV / asCar / CarBridge WKWebView often report
+   env(safe-area-inset-left) = 0 while iOS still draws a ~64-88px dock on the LEFT).
+   --carplay-user-left-inset is set before first paint by index.html (auto-detect or
+   user override). max() guarantees NO double padding when env() is already > 0. */
+:root {
+  --carplay-user-left-inset: 0px;
+  --carplay-left-inset: max(env(safe-area-inset-left, 0px), var(--carplay-user-left-inset, 0px));
+}
+
 /* Full-bleed safe-area shell for CarPlay (APTV / asCar) & iOS */
 .car-app-shell {
   height: 100vh;
   height: 100dvh;
   padding-top: env(safe-area-inset-top, 0px);
   padding-bottom: env(safe-area-inset-bottom, 0px);
-  padding-left: env(safe-area-inset-left, 0px);
+  padding-left: var(--carplay-left-inset, env(safe-area-inset-left, 0px));
   padding-right: env(safe-area-inset-right, 0px);
+}
+
+/* Fixed full-screen overlays: start right after the CarPlay left bar */
+.carplay-safe-fixed {
+  left: var(--carplay-left-inset, 0px) !important;
+  width: calc(100vw - var(--carplay-left-inset, 0px)) !important;
+}
+
+/* Centered floating bars (left-1/2 -translate-x-1/2): center inside usable width */
+.carplay-safe-center {
+  left: calc(var(--carplay-left-inset, 0px) + (100vw - var(--carplay-left-inset, 0px)) / 2) !important;
+  max-width: calc(100vw - var(--carplay-left-inset, 0px) - 1rem);
+}
+
+/* Fixed widgets pinned to the left edge */
+.carplay-safe-left-edge {
+  left: calc(var(--carplay-left-inset, 0px) + 0.75rem) !important;
 }
 
 /* Container-query stage so 1:1 Artwork and 16:9 Video auto-fit remaining vertical height without clipping controls */

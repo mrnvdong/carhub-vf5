@@ -453,7 +453,7 @@ export const TvLiveView: React.FC<TvLiveViewProps> = ({
           aria-label="Khung phát Truyền hình & Radio trực tiếp"
           className={
             isTvFullscreen
-              ? 'fixed inset-0 z-[210] w-screen h-[100dvh] bg-black'
+              ? 'fixed inset-0 carplay-safe-fixed z-[210] w-screen h-[100dvh] bg-black'
               : `relative aspect-video car:aspect-auto car:flex-1 min-h-[210px] car:min-h-0 w-full rounded-2xl overflow-hidden bg-black border ${
                   isLightTheme ? 'border-slate-300' : 'border-white/12'
                 }`

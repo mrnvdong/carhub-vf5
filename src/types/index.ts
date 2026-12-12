@@ -91,6 +91,7 @@ export type ViewMode = 'classic' | 'ytmusic';
 export type RepeatMode = 'off' | 'all' | 'one';
 export type NightMode = 'auto' | 'on' | 'off';
 export type MapTheme = 'vector3d' | 'dark3d' | 'osm' | 'satellite';
+export type CarPlayLeftBarMode = 'auto' | '0' | '56' | '72' | '88' | '104';
 export type RailSection =
   | 'nowPlaying'
   | 'cockpit'

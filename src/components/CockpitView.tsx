@@ -96,6 +96,9 @@ interface CockpitViewProps {
   onVideoSlotRectChange: (rect: VideoSlotRect | null) => void;
   onDraggingSplitChange: (dragging: boolean) => void;
   streamData: StreamData;
+  isLoadingTrack?: boolean;
+  isMusicOffline?: boolean;
+  onRetryInitialMusic?: () => void;
   isPlaying: boolean;
   isBuffering: boolean;
   displayedTime: number;
@@ -169,6 +172,9 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(
     onVideoSlotRectChange,
     onDraggingSplitChange,
     streamData,
+    isLoadingTrack = false,
+    isMusicOffline = false,
+    onRetryInitialMusic,
     isPlaying,
     isBuffering,
     displayedTime,
@@ -760,7 +766,7 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(
       >
         {/* Nhãn % trực quan giữa màn hình khi đang kéo */}
         {isDraggingSplit && (
-          <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-1.5 rounded-full bg-emerald-500 text-black text-xs font-black shadow-2xl pointer-events-none">
+          <div className="fixed top-4 left-1/2 carplay-safe-center -translate-x-1/2 z-50 px-4 py-1.5 rounded-full bg-emerald-500 text-black text-xs font-black shadow-2xl pointer-events-none">
             <span ref={badgeTextRef}>
               Bản đồ {livePctRef.current}% •{' '}
               {cockpitNewsMode
@@ -1205,9 +1211,9 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(
                           </span>
                         )}
                         <span
-                          className={`text-xs font-extrabold truncate ${
-                            isDangerOverLimit ? 'text-white' : theme.text
-                          }`}
+                          className={`text-xs font-extrabold ${
+                            roadInfo?.roadName ? 'truncate' : 'whitespace-nowrap shrink-0'
+                          } ${isDangerOverLimit ? 'text-white' : theme.text}`}
                         >
                           {roadInfo?.roadName ? (
                             roadInfo.roadName
@@ -1262,7 +1268,7 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(
                         type="button"
                         onClick={() => onOpenVf5Tools('ev')}
                         title="Pin VF5, Hành trình, DSP Loa & HUD kính lái"
-                        className={`h-7 px-2 rounded-full border text-[0.68rem] font-black tabular-nums flex items-center gap-0.5 active:scale-95 ${
+                        className={`h-7 px-1.5 rounded-full border text-[0.68rem] font-black tabular-nums flex items-center gap-0.5 active:scale-95 ${
                           batterySoc <= 20
                             ? 'bg-rose-600 border-rose-300 text-white'
                             : isLightTheme
@@ -2663,12 +2669,22 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(
                         isLightTheme ? 'border-slate-300' : 'border-white/15'
                       }`}
                     >
-                      <img
-                        src={streamData.thumbnailUrl}
-                        alt=""
-                        aria-hidden="true"
-                        className="w-full h-full object-cover opacity-25 pointer-events-none"
-                      />
+                      {streamData.thumbnailUrl ? (
+                        <img
+                          src={streamData.thumbnailUrl}
+                          alt=""
+                          aria-hidden="true"
+                          className="w-full h-full object-cover opacity-25 pointer-events-none"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center">
+                          {isLoadingTrack ? (
+                            <Loader2 className="w-7 h-7 text-sky-400 animate-spin" />
+                          ) : (
+                            <Film className="w-8 h-8 text-slate-500" />
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -2696,12 +2712,22 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(
                         isLightTheme ? 'border-slate-300' : 'border-white/20'
                       } ${isPlaying && !isBuffering ? 'scale-100' : 'scale-95'}`}
                     >
-                      <img
-                        src={streamData.thumbnailUrl}
-                        alt={streamData.title}
-                        className="w-full h-full object-cover"
-                      />
-                      {isBuffering && (
+                      {streamData.thumbnailUrl ? (
+                        <img
+                          src={streamData.thumbnailUrl}
+                          alt={streamData.title}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <div
+                          className={`w-full h-full flex items-center justify-center ${
+                            isLightTheme ? 'bg-slate-200 text-slate-600' : 'bg-slate-800 text-sky-300'
+                          }`}
+                        >
+                          <Music className="w-5 h-5" />
+                        </div>
+                      )}
+                      {(isBuffering || isLoadingTrack) && (
                         <div className="absolute inset-0 bg-black/50 flex items-center justify-center">
                           <Loader2 className="w-5 h-5 text-white animate-spin" />
                         </div>
@@ -2743,11 +2769,32 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(
                           </p>
                         )}
                       </>
+                    ) : isLoadingTrack || streamData.id === 'loading_standby' ? (
+                      <div className="flex items-center justify-center gap-2">
+                        <Loader2 className="w-3.5 h-3.5 text-sky-400 animate-spin shrink-0" />
+                        <p className={`text-xs font-bold truncate ${theme.textMuted}`}>
+                          Đang nạp danh sách nhạc...
+                        </p>
+                      </div>
+                    ) : isMusicOffline && onRetryInitialMusic ? (
+                      <div className="flex items-center justify-center gap-2">
+                        <span className={`text-xs font-bold truncate ${theme.textMuted}`}>
+                          Chưa có sóng nhạc
+                        </span>
+                        <button
+                          type="button"
+                          onClick={onRetryInitialMusic}
+                          className={`min-h-[2rem] px-3 rounded-full text-xs font-extrabold flex items-center gap-1 shrink-0 active:scale-95 transition ${theme.primaryCta}`}
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>Thử tải lại</span>
+                        </button>
+                      </div>
                     ) : (
                       <p
-                        className={`text-xs sm:text-sm font-bold truncate ${theme.textMuted}`}
+                        className={`text-[0.72rem] sm:text-xs font-bold truncate ${theme.textMuted}`}
                       >
-                        Vuốt ⇄ qua bài • Chạm đúp ❤️
+                        Vuốt ⇄ đổi bài • Đúp ❤️
                       </p>
                     )}
                   </div>

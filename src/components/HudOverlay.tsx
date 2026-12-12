@@ -33,7 +33,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[120] bg-black text-emerald-400 flex flex-col justify-between p-5 sm:p-8 select-none overflow-hidden"
+      className="fixed inset-0 carplay-safe-fixed z-[120] bg-black text-emerald-400 flex flex-col justify-between p-5 sm:p-8 select-none overflow-hidden"
       onClick={(e) => {
         if ((e.target as HTMLElement).closest('button')) return;
         onClose();

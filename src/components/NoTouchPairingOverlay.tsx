@@ -58,7 +58,7 @@ export const NoTouchPairingOverlay: React.FC<NoTouchPairingOverlayProps> = ({
   if (hasConnectedPhone) {
     return (
       <div
-        className={`fixed bottom-2 left-2.5 z-30 pointer-events-none px-2.5 py-1 rounded-full border backdrop-blur-xl shadow-lg flex items-center gap-1.5 text-[11px] font-black ${
+        className={`fixed bottom-2 left-2.5 carplay-safe-left-edge z-30 pointer-events-none px-2.5 py-1 rounded-full border backdrop-blur-xl shadow-lg flex items-center gap-1.5 text-[11px] font-black ${
           remoteHost.isP2pConnected
             ? isLightTheme
               ? 'bg-emerald-600/95 border-emerald-400 text-white'
@@ -81,7 +81,7 @@ export const NoTouchPairingOverlay: React.FC<NoTouchPairingOverlayProps> = ({
   // Chưa có điện thoại kết nối -> hiện thẻ QR + PIN 4 số sắc nét để quét 0-chạm!
   return (
     <div
-      className={`fixed bottom-3 left-3 z-[95] w-[min(92vw,23.5rem)] rounded-3xl border-2 backdrop-blur-2xl shadow-2xl p-3.5 flex items-center gap-3.5 animate-ios-sheet-in ${
+      className={`fixed bottom-3 left-3 carplay-safe-left-edge z-[95] w-[min(92vw,23.5rem)] rounded-3xl border-2 backdrop-blur-2xl shadow-2xl p-3.5 flex items-center gap-3.5 animate-ios-sheet-in ${
         isLightTheme
           ? 'bg-white/96 border-sky-500 text-slate-950'
           : 'bg-slate-950/95 border-sky-400/70 text-white'

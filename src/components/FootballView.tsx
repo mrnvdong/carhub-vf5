@@ -695,7 +695,7 @@ export const FootballView: React.FC<FootballViewProps> = ({
           ref={stageBoxRef}
           className={
             isFullscreen
-              ? 'fixed inset-0 z-[220] w-screen h-[100dvh] bg-black flex items-center justify-center overflow-hidden'
+              ? 'fixed inset-0 carplay-safe-fixed z-[220] w-screen h-[100dvh] bg-black flex items-center justify-center overflow-hidden'
               : `relative aspect-video car:aspect-auto car:flex-1 min-h-[210px] car:min-h-0 w-full rounded-2xl overflow-hidden bg-black border flex items-center justify-center ${
                   isLightTheme ? 'border-slate-300' : 'border-white/12'
                 }`

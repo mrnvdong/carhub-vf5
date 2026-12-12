@@ -236,7 +236,7 @@ export const Vf5ToolsModal: React.FC<Vf5ToolsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[105] bg-black/70 backdrop-blur-md flex items-center justify-center p-2.5 sm:p-4 animate-ios-sheet-in"
+      className="fixed inset-0 carplay-safe-fixed z-[105] bg-black/70 backdrop-blur-md flex items-center justify-center p-2.5 sm:p-4 animate-ios-sheet-in"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

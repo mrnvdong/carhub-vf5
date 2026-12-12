@@ -73,6 +73,7 @@ import {
   UserPlaylist,
   NightMode,
   MapTheme,
+  CarPlayLeftBarMode,
   SavedPlace,
   PendingNavTarget,
   ActiveNavSummary,
@@ -102,7 +103,6 @@ import { useTvLive } from '../hooks/useTvLive';
 import { useNewsAudio, NewsAudioController } from '../hooks/useNewsAudio';
 import { RemoteHostController } from '../hooks/useRemoteHostSession';
 import { CockpitView, VideoSlotRect } from './CockpitView';
-import { TvPlayerStage } from './TvPlayerStage';
 import type { Vf5ToolsTab } from './Vf5ToolsModal';
 import type { MovieExternalCommand } from './MoviesView';
 import { getCarTheme } from '../utils/theme';
@@ -129,6 +129,9 @@ import {
 import { pushExtrasSyncData } from '../services/sync';
 
 // Lazy-load toàn bộ các tab & hộp thoại phụ để giảm ~50% JS nạp ban đầu khi mở Cockpit VF5 qua 4G CarPlay!
+const LazyTvPlayerStage = React.lazy(() =>
+  import('./TvPlayerStage').then((m) => ({ default: m.TvPlayerStage }))
+);
 const LazyTvLiveView = React.lazy(() => import('./TvLiveView'));
 const LazyNewsAudioView = React.lazy(() =>
   import('./NewsAudioView').then((m) => ({ default: m.NewsAudioView }))
@@ -152,7 +155,7 @@ const LazyNoTouchPairingOverlay = React.lazy(() =>
 const MIX_RESUME_STORAGE_KEY = 'carhub_resume_positions_v1';
 
 function readMixResumePosition(videoId: string): number {
-  if (!videoId || videoId === 'offline_standby') return 0;
+  if (!videoId || videoId === 'offline_standby' || videoId === 'loading_standby') return 0;
   try {
     const raw = localStorage.getItem(MIX_RESUME_STORAGE_KEY);
     if (!raw) return 0;
@@ -166,7 +169,7 @@ function readMixResumePosition(videoId: string): number {
 }
 
 function saveMixResumePosition(videoId: string, timeSec: number, durationSec: number): void {
-  if (!videoId || videoId === 'offline_standby') return;
+  if (!videoId || videoId === 'offline_standby' || videoId === 'loading_standby') return;
   if (!Number.isFinite(durationSec) || durationSec < 480) return; // Chỉ nhớ cho mix dài / podcast >= 8 phút
   try {
     const raw = localStorage.getItem(MIX_RESUME_STORAGE_KEY);
@@ -201,6 +204,8 @@ function clearMixResumePosition(videoId: string): void {
 interface VideoPlayerProps {
   streamData: StreamData;
   isLoading: boolean;
+  isMusicOffline?: boolean;
+  onRetryInitialMusic?: () => void;
   railSection: RailSection;
   onChangeRailSection: (section: RailSection) => void;
   onNext: () => void;
@@ -235,6 +240,9 @@ interface VideoPlayerProps {
   onOpenSearchModal: (startVoice?: boolean) => void;
   uiScale: UiScale;
   onChangeUiScale: (scale: UiScale) => void;
+  carplayLeftBarMode?: CarPlayLeftBarMode;
+  carplayLeftBarPx?: number;
+  onChangeCarplayLeftBarMode?: (mode: CarPlayLeftBarMode) => void;
   // Upgrade #1: SponsorBlock Auto-Skip
   autoSkipEnabled: boolean;
   onToggleAutoSkip: () => void;
@@ -286,6 +294,8 @@ interface VideoPlayerProps {
 export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   streamData,
   isLoading,
+  isMusicOffline = false,
+  onRetryInitialMusic,
   railSection,
   onChangeRailSection,
   onNext,
@@ -320,6 +330,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   onOpenSearchModal,
   uiScale,
   onChangeUiScale,
+  carplayLeftBarMode = 'auto',
+  carplayLeftBarPx = 0,
+  onChangeCarplayLeftBarMode,
   autoSkipEnabled,
   onToggleAutoSkip,
   playlists,
@@ -374,7 +387,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const tvPageRectRef = useRef<VideoSlotRect | null>(null);
   const cockpitTvRectRef = useRef<VideoSlotRect | null>(null);
 
-  const isOfflineStandby = streamData.id === 'offline_standby';
+  const isOfflineStandby =
+    streamData.id === 'offline_standby' || streamData.id === 'loading_standby';
 
   const activeAudioSourceRef = useRef<'youtube' | 'none'>('none');
   const ytVideoActiveRef = useRef<boolean>(false);
@@ -418,7 +432,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const isPlayingRef = useRef<boolean>(isPlaying);
   isPlayingRef.current = isPlaying;
   const lastManualPauseAtRef = useRef<number>(0);
-  const [isBuffering, setIsBuffering] = useState<boolean>(true);
+  const [isBuffering, setIsBuffering] = useState<boolean>(() => !isOfflineStandby);
   const isBufferingRef = useRef<boolean>(isBuffering);
   isBufferingRef.current = isBuffering;
   const lastMediaProgressTimeRef = useRef<number>(-1);
@@ -562,8 +576,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   // Nếu người dùng chọn bài nhạc mới từ Tìm kiếm / Khám phá / Playlist -> tắt TV & Báo Audio để không chồng tiếng
   const prevStreamIdForTvRef = useRef<string>(streamData.id);
   useEffect(() => {
-    if (prevStreamIdForTvRef.current !== streamData.id) {
+    const prevId = prevStreamIdForTvRef.current;
+    if (prevId !== streamData.id) {
       prevStreamIdForTvRef.current = streamData.id;
+      if (prevId === 'loading_standby') return;
       setIsTvSessionActive(false);
       setCockpitTvMode(false);
       setCockpitNewsMode(false);
@@ -1138,7 +1154,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const loadLyricsForCurrentTrack = useCallback(
     (prefer: LyricsPreferMode = 'auto', forceRefresh = false) => {
-      if (!streamData.id) return;
+      if (!streamData.id || isOfflineStandby) {
+        setLyricsData(null);
+        setIsLoadingLyrics(false);
+        return;
+      }
       const seq = ++lyricsRequestSeqRef.current;
       setIsLoadingLyrics(true);
       if (prefer === 'auto' && !forceRefresh) {
@@ -1171,7 +1191,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           }
         });
     },
-    [streamData.id, streamData.title, streamData.uploader, streamData.duration, showToast]
+    [streamData.id, streamData.title, streamData.uploader, streamData.duration, isOfflineStandby, showToast]
   );
 
   useEffect(() => {
@@ -2042,6 +2062,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   ]);
 
   const handlePlayExplicit = useCallback(() => {
+    if (streamData.id === 'offline_standby' && onRetryInitialMusic) {
+      onRetryInitialMusic();
+      return;
+    }
+    if (isOfflineStandby) return;
     setIsTvSessionActive(false);
     setCockpitTvMode(false);
     setCockpitNewsMode(false);
@@ -2056,7 +2081,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         })
         .catch(() => {});
     }
-  }, [getActiveMediaEl]);
+  }, [getActiveMediaEl, isOfflineStandby, onRetryInitialMusic, streamData.id]);
 
   const handlePauseExplicit = useCallback(() => {
     lastManualPauseAtRef.current = Date.now();
@@ -2582,7 +2607,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       ref={containerRef}
       className={`${
         isFullscreen
-          ? 'fixed inset-0 z-[200] w-screen h-[100dvh] bg-black text-white'
+          ? 'fixed inset-0 carplay-safe-fixed z-[200] w-screen h-[100dvh] bg-black text-white'
           : `relative w-full h-full ${theme.shell}`
       } overflow-hidden select-none flex flex-col transition-colors duration-300`}
     >
@@ -2699,7 +2724,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           ref={tvStageWrapperRef}
           className={
             showTvInPage && isTvPageFullscreen
-              ? 'fixed inset-0 z-[220] w-screen h-[100dvh] bg-black rounded-none overflow-hidden'
+              ? 'fixed inset-0 carplay-safe-fixed z-[220] w-screen h-[100dvh] bg-black rounded-none overflow-hidden'
               : showTvVisible
               ? `fixed z-20 overflow-hidden rounded-2xl shadow-xl ${
                   isDraggingCockpitSplit ? 'pointer-events-none' : 'pointer-events-auto'
@@ -2707,24 +2732,32 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               : 'fixed bottom-0 right-0 w-[2px] h-[2px] opacity-[0.01] pointer-events-none overflow-hidden'
           }
         >
-          <TvPlayerStage
-            channel={tvController.activeChannel}
-            isLightTheme={isLightTheme}
-            compact={showTvInCockpit}
-            isFullscreen={Boolean(showTvInPage && isTvPageFullscreen)}
-            isMuted={tvController.isMuted}
-            forceProxy={tvController.forceProxy}
-            reloadNonce={tvController.reloadNonce}
-            videoRef={tvController.videoRef}
-            onPauseMusic={pauseAllMusicForTv}
-            onZapNext={handleTvZapNext}
-            onZapPrev={handleTvZapPrev}
-            onToggleMute={tvController.toggleMute}
-            onToggleFullscreen={handleToggleTvFullscreen}
-            onForceProxyRetry={tvController.forceProxyRetry}
-            onStatusChange={tvController.setPlayerStatus}
-            onPingUpdate={tvController.markChannelLiveState}
-          />
+          <Suspense
+            fallback={
+              <div className="w-full h-full bg-black flex items-center justify-center">
+                <Loader2 className="w-7 h-7 text-sky-400 animate-spin" />
+              </div>
+            }
+          >
+            <LazyTvPlayerStage
+              channel={tvController.activeChannel}
+              isLightTheme={isLightTheme}
+              compact={showTvInCockpit}
+              isFullscreen={Boolean(showTvInPage && isTvPageFullscreen)}
+              isMuted={tvController.isMuted}
+              forceProxy={tvController.forceProxy}
+              reloadNonce={tvController.reloadNonce}
+              videoRef={tvController.videoRef}
+              onPauseMusic={pauseAllMusicForTv}
+              onZapNext={handleTvZapNext}
+              onZapPrev={handleTvZapPrev}
+              onToggleMute={tvController.toggleMute}
+              onToggleFullscreen={handleToggleTvFullscreen}
+              onForceProxyRetry={tvController.forceProxyRetry}
+              onStatusChange={tvController.setPlayerStatus}
+              onPingUpdate={tvController.markChannelLiveState}
+            />
+          </Suspense>
         </div>
       )}
 
@@ -2756,8 +2789,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       {hardwareNotice && (
         <div
           className={`fixed ${
-            dockMode === 'top' && !isFullscreen ? 'top-[4.5rem] short:top-[4.1rem]' : 'top-3'
-          } left-1/2 -translate-x-1/2 z-[230] px-4 py-2 rounded-full text-xs sm:text-sm font-bold flex items-center gap-2 shadow-2xl border pointer-events-none max-w-[90vw] ${theme.toast}`}
+            dockMode === 'top' && !isFullscreen
+              ? 'top-[4.5rem] short:top-auto short:bottom-2.5'
+              : dockMode === 'bottom' && !isFullscreen && !isDockCollapsed
+              ? 'top-3 short:top-auto short:bottom-[4.35rem]'
+              : 'top-3 short:top-auto short:bottom-2.5'
+          } left-1/2 carplay-safe-center -translate-x-1/2 z-[230] px-3.5 py-1.5 rounded-full text-xs sm:text-sm font-bold flex items-center gap-2 shadow-2xl border pointer-events-none max-w-[90vw] ${theme.toast}`}
         >
           <ShieldCheck className="w-4 h-4 text-rose-400 shrink-0" />
           <span className="truncate">{hardwareNotice}</span>
@@ -2771,7 +2808,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           onClick={() => onChangeRailSection('cockpit')}
           className={`fixed ${
             dockMode === 'top' && !isDockCollapsed ? 'top-[4.5rem] short:top-[4.1rem]' : 'top-2'
-          } left-1/2 -translate-x-1/2 z-40 max-w-[min(360px,calc(100vw-6rem))] px-3 py-1.5 rounded-full border shadow-2xl flex items-center gap-2 active:scale-95 transition ${
+          } left-1/2 carplay-safe-center -translate-x-1/2 z-40 max-w-[min(360px,calc(100vw-6rem))] px-3 py-1.5 rounded-full border shadow-2xl flex items-center gap-2 active:scale-95 transition ${
             telemetry.roadInfo?.speedLimit &&
             telemetry.speedKmh !== null &&
             telemetry.speedKmh >= telemetry.roadInfo.speedLimit + 5
@@ -2811,8 +2848,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             dockMode === 'right'
               ? 'right-0 top-1/2 -translate-y-1/2 pl-1.5 pr-1 py-3.5 rounded-l-2xl border-r-0 flex-col'
               : dockMode === 'top'
-              ? 'top-0 left-1/2 -translate-x-1/2 px-4 py-1.5 rounded-b-2xl border-t-0 flex-row'
-              : 'bottom-0 left-1/2 -translate-x-1/2 px-4 py-1.5 rounded-t-2xl border-b-0 flex-row'
+              ? 'top-0 left-1/2 carplay-safe-center -translate-x-1/2 px-4 py-1.5 rounded-b-2xl border-t-0 flex-row'
+              : 'bottom-0 left-1/2 carplay-safe-center -translate-x-1/2 px-4 py-1.5 rounded-t-2xl border-b-0 flex-row'
           } ${
             isLightTheme
               ? 'bg-white border-slate-300 text-slate-900'
@@ -2840,8 +2877,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             dockMode === 'right'
               ? 'right-2 top-1/2 -translate-y-1/2 flex flex-col items-center gap-1.5 p-1.5 rounded-3xl'
               : dockMode === 'top'
-              ? 'top-2 left-1/2 -translate-x-1/2 max-w-[96vw] flex flex-row items-center gap-1.5 sm:gap-2 px-2 py-1.5 rounded-full'
-              : 'bottom-2 left-1/2 -translate-x-1/2 max-w-[96vw] flex flex-row items-center gap-1.5 sm:gap-2 px-2 py-1.5 rounded-full'
+              ? 'top-2 left-1/2 carplay-safe-center -translate-x-1/2 max-w-[96vw] flex flex-row items-center gap-1.5 sm:gap-2 px-2 py-1.5 rounded-full'
+              : 'bottom-2 left-1/2 carplay-safe-center -translate-x-1/2 max-w-[96vw] flex flex-row items-center gap-1.5 sm:gap-2 px-2 py-1.5 rounded-full'
           } ${
             isLightTheme
               ? 'bg-white border-slate-300 text-slate-900'
@@ -2918,7 +2955,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   ? 'bg-slate-900 border-slate-900 text-white shadow'
                   : 'bg-white/25 border-white/35 text-white shadow'
                 : isLightTheme
-                ? 'bg-slate-900 hover:bg-slate-800 border-slate-900 text-white'
+                ? 'bg-slate-100 hover:bg-slate-200 border-slate-300 text-slate-800'
                 : 'bg-white/15 hover:bg-white/25 border-white/20 text-white'
             }`}
           >
@@ -3010,7 +3047,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         <div
           className={`fixed ${
             dockMode === 'top' && !isDockCollapsed ? 'top-[4.5rem]' : 'top-2.5'
-          } left-1/2 -translate-x-1/2 z-[110] w-[min(94vw,30rem)] rounded-2xl border-2 border-amber-400/70 bg-slate-950 text-white shadow-2xl px-3.5 py-2.5 flex items-center justify-between gap-2.5 animate-ios-sheet-in`}
+          } left-1/2 carplay-safe-center -translate-x-1/2 z-[110] w-[min(94vw,30rem)] rounded-2xl border-2 border-amber-400/70 bg-slate-950 text-white shadow-2xl px-3.5 py-2.5 flex items-center justify-between gap-2.5 animate-ios-sheet-in`}
         >
           <div className="min-w-0 flex-1">
             <p className="text-xs sm:text-sm font-black text-amber-300 truncate">
@@ -3061,33 +3098,33 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       {showAppLauncher && !isFullscreen && (
         <div
           onClick={() => setShowAppLauncher(false)}
-          className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-3"
+          className="fixed inset-0 carplay-safe-fixed z-50 bg-black/65 flex items-center justify-center p-1.5 sm:p-3"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-[36rem] max-h-[92dvh] overflow-y-auto no-scrollbar rounded-3xl border p-3.5 space-y-2.5 shadow-2xl animate-ios-sheet-in ${theme.cardElevated}`}
+            className={`w-full max-w-[38rem] max-h-[96dvh] overflow-y-auto rounded-3xl border p-2.5 sm:p-3.5 short:p-2 space-y-2 short:space-y-1.5 shadow-2xl animate-ios-sheet-in ${theme.cardElevated}`}
           >
             <div className="flex items-center justify-between gap-2">
-              <div>
-                <h3 className={`text-sm sm:text-base font-black ${theme.text}`}>
+              <div className="min-w-0">
+                <h3 className={`text-sm sm:text-base short:text-xs font-black leading-tight ${theme.text}`}>
                   Menu nhanh CarHub VF5
                 </h3>
-                <p className={`text-xs font-semibold ${theme.textSub}`}>
-                  Mở ứng dụng, tiện ích &amp; chỉnh vị trí thanh Menu không đụng CarPlay
+                <p className={`short:hidden text-xs font-semibold ${theme.textSub}`}>
+                  Mở ứng dụng, tiện ích &amp; chỉnh lề né thanh trái Apple CarPlay
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowAppLauncher(false)}
                 aria-label="Đóng Menu nhanh"
-                className={`w-9 h-9 rounded-full border flex items-center justify-center active:scale-90 ${theme.iconBtn}`}
+                className={`w-8 h-8 sm:w-9 sm:h-9 short:w-7 short:h-7 rounded-full border flex items-center justify-center shrink-0 active:scale-90 ${theme.iconBtn}`}
               >
-                <X className="w-4 h-4" />
+                <X className="w-4 h-4 short:w-3.5 short:h-3.5" />
               </button>
             </div>
 
-            {/* Lưới 11 ứng dụng cốt lõi (cân đối 3 cột dọc / 4 cột ngang, nút rộng dễ chạm trên màn VF5 8"!) */}
-            <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+            {/* Lưới 12 ứng dụng cốt lõi (4 cột x 3 hàng vừa khít, không còn ô trống lẻ, chiều cao gọn để thấy ngay mục Né thanh trái CarPlay!) */}
+            <div className="grid grid-cols-4 gap-1.5 short:gap-1 sm:gap-2">
               {[
                 {
                   key: 'cockpit',
@@ -3187,12 +3224,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       app.onClick();
                       setShowAppLauncher(false);
                     }}
-                    className={`min-h-[3.85rem] rounded-2xl border px-2 py-2 flex flex-col items-center justify-center gap-1 active:scale-95 transition ${
+                    className={`min-h-[2.75rem] sm:min-h-[3.25rem] short:min-h-[2.15rem] rounded-xl sm:rounded-2xl border px-1.5 py-1.5 short:py-1 flex flex-col items-center justify-center gap-0.5 active:scale-95 transition ${
                       app.active ? app.activeClass : theme.itemIdle
                     }`}
                   >
-                    <Icon className="w-5 h-5 shrink-0" />
-                    <span className="text-xs font-extrabold text-center leading-tight line-clamp-1">
+                    <Icon className="w-4 h-4 sm:w-5 sm:h-5 short:w-3.5 short:h-3.5 shrink-0" />
+                    <span className="text-[0.7rem] short:text-[0.64rem] sm:text-xs font-extrabold text-center leading-tight line-clamp-1">
                       {app.label}
                     </span>
                   </button>
@@ -3205,31 +3242,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   setShowAppLauncher(false);
                   onOpenSearchModal(false);
                 }}
-                className={`min-h-[3.85rem] rounded-2xl border px-2 py-2 flex flex-col items-center justify-center gap-1 active:scale-95 transition ${theme.itemIdle}`}
+                className={`min-h-[2.75rem] sm:min-h-[3.25rem] short:min-h-[2.15rem] rounded-xl sm:rounded-2xl border px-1.5 py-1.5 short:py-1 flex flex-col items-center justify-center gap-0.5 active:scale-95 transition ${theme.itemIdle}`}
               >
-                <Search className="w-5 h-5 shrink-0" />
-                <span className="text-xs font-extrabold text-center leading-tight">
+                <Search className="w-4 h-4 sm:w-5 sm:h-5 short:w-3.5 short:h-3.5 shrink-0" />
+                <span className="text-[0.7rem] short:text-[0.64rem] sm:text-xs font-extrabold text-center leading-tight line-clamp-1">
                   Tìm kiếm
                 </span>
-              </button>
-            </div>
-
-            {/* Cụm tiện ích nhanh 1 chạm */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowAppLauncher(false);
-                  onOpenSearchModal(true);
-                }}
-                className={`min-h-[2.8rem] px-2.5 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 active:scale-95 transition ${
-                  isLightTheme
-                    ? 'bg-rose-50 border-rose-300 text-rose-700'
-                    : 'bg-rose-500/20 border-rose-400/50 text-rose-200'
-                }`}
-              >
-                <Mic className="w-4 h-4 shrink-0" />
-                <span>Giọng nói</span>
               </button>
 
               <button
@@ -3238,14 +3256,35 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   setShowAppLauncher(false);
                   handleOpenVf5Tools('ev');
                 }}
-                className={`min-h-[2.8rem] px-2.5 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 active:scale-95 transition ${
+                className={`min-h-[2.75rem] sm:min-h-[3.25rem] short:min-h-[2.15rem] rounded-xl sm:rounded-2xl border px-1.5 py-1.5 short:py-1 flex flex-col items-center justify-center gap-0.5 active:scale-95 transition ${
                   isLightTheme
                     ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
                     : 'bg-emerald-500/20 border-emerald-400/45 text-emerald-300'
                 }`}
               >
-                <Zap className="w-4 h-4 shrink-0" />
-                <span>Tiện ích VF5</span>
+                <Zap className="w-4 h-4 sm:w-5 sm:h-5 short:w-3.5 short:h-3.5 shrink-0" />
+                <span className="text-[0.7rem] short:text-[0.64rem] sm:text-xs font-extrabold text-center leading-tight line-clamp-1">
+                  Tiện ích VF5
+                </span>
+              </button>
+            </div>
+
+            {/* Cụm tiện ích nhanh 1 chạm (1 hàng gọn không rớt dòng) */}
+            <div className="grid grid-cols-4 gap-1.5 short:gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAppLauncher(false);
+                  onOpenSearchModal(true);
+                }}
+                className={`min-h-[2.3rem] short:min-h-[1.95rem] px-2 rounded-xl border text-[0.72rem] short:text-[0.65rem] font-black flex items-center justify-center gap-1 whitespace-nowrap active:scale-95 transition ${
+                  isLightTheme
+                    ? 'bg-rose-50 border-rose-300 text-rose-700'
+                    : 'bg-rose-500/20 border-rose-400/50 text-rose-200'
+                }`}
+              >
+                <Mic className="w-3.5 h-3.5 shrink-0" />
+                <span>Giọng nói</span>
               </button>
 
               <button
@@ -3259,14 +3298,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       : '☀️ Giao diện & Bản đồ 3D: Chế độ Sáng'
                   );
                 }}
-                className={`min-h-[2.8rem] px-2.5 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 active:scale-95 transition ${
+                className={`min-h-[2.3rem] short:min-h-[1.95rem] px-2 rounded-xl border text-[0.72rem] short:text-[0.65rem] font-black flex items-center justify-center gap-1 whitespace-nowrap active:scale-95 transition ${
                   isLightTheme
                     ? 'bg-amber-100 border-amber-300 text-amber-800'
                     : 'bg-indigo-500/25 border-indigo-400/50 text-amber-200'
                 }`}
               >
-                {isLightTheme ? <Sun className="w-4 h-4 shrink-0" /> : <Moon className="w-4 h-4 shrink-0" />}
-                <span>{isLightTheme ? 'Đang Sáng' : 'Đang Tối'}</span>
+                {isLightTheme ? (
+                  <Sun className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <Moon className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>{isLightTheme ? 'Sáng' : 'Tối'}</span>
               </button>
 
               <button
@@ -3275,119 +3318,164 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   setShowAppLauncher(false);
                   setShowScalePopover(true);
                 }}
-                className={`min-h-[2.8rem] px-2.5 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 active:scale-95 transition ${theme.iconBtn}`}
+                className={`min-h-[2.3rem] short:min-h-[1.95rem] px-2 rounded-xl border text-[0.72rem] short:text-[0.65rem] font-black flex items-center justify-center gap-1 whitespace-nowrap active:scale-95 transition ${theme.iconBtn}`}
               >
-                <SlidersHorizontal className="w-4 h-4 shrink-0" />
-                <span>Cỡ chữ ({scaleLabel})</span>
+                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                <span>Chữ {scaleLabel}</span>
               </button>
+
+              {onToggleTurboMode ? (
+                <button
+                  type="button"
+                  onClick={onToggleTurboMode}
+                  title="Siêu Mượt CarPlay (0% Blur GPU • WebGL 60fps)"
+                  className={`min-h-[2.3rem] short:min-h-[1.95rem] px-2 rounded-xl border text-[0.72rem] short:text-[0.65rem] font-black flex items-center justify-center gap-1 whitespace-nowrap active:scale-95 transition ${
+                    turboMode
+                      ? 'bg-emerald-500 border-emerald-400 text-slate-950 shadow'
+                      : theme.iconBtn
+                  }`}
+                >
+                  <Zap className="w-3.5 h-3.5 shrink-0" />
+                  <span>Turbo {turboMode ? 'BẬT' : 'TẮT'}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAppLauncher(false);
+                    handleOpenVf5Tools('qr');
+                  }}
+                  className={`min-h-[2.3rem] short:min-h-[1.95rem] px-2 rounded-xl border text-[0.72rem] short:text-[0.65rem] font-black flex items-center justify-center gap-1 whitespace-nowrap active:scale-95 transition ${theme.iconBtn}`}
+                >
+                  <QrCode className="w-3.5 h-3.5 shrink-0" />
+                  <span>QR Xe</span>
+                </button>
+              )}
             </div>
 
-            {/* Tùy chọn vị trí cụm Menu nổi */}
-            <div className={`rounded-2xl border p-2 space-y-1.5 ${theme.well}`}>
-              <p className={`text-[0.68rem] font-extrabold uppercase tracking-wider ${theme.textMuted}`}>
-                Vị trí cụm Menu nổi (Cockpit • Tìm • Menu • QR)
-              </p>
-              <div className="grid grid-cols-3 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleChangeDockMode('right');
-                    setShowAppLauncher(false);
-                    showToast('➡️ Menu nổi bên Phải (Cockpit • Tìm • Menu • QR)');
-                  }}
-                  className={`min-h-[2.55rem] px-2 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 active:scale-95 transition ${
-                    dockMode === 'right' ? theme.segActive : theme.itemIdle
-                  }`}
-                >
-                  <PanelRight className="w-4 h-4 shrink-0" />
-                  <span>Nổi Phải</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleChangeDockMode('bottom');
-                    setShowAppLauncher(false);
-                    showToast('⬇️ Menu nổi dưới Đáy (Cockpit • Tìm • Menu • QR)');
-                  }}
-                  className={`min-h-[2.55rem] px-2 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 active:scale-95 transition ${
-                    dockMode === 'bottom' ? theme.segActive : theme.itemIdle
-                  }`}
-                >
-                  <PanelBottom className="w-4 h-4 shrink-0" />
-                  <span>Nổi Dưới</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleChangeDockMode('top');
-                    setShowAppLauncher(false);
-                    showToast('⬆️ Menu nổi trên Đầu (Cockpit • Tìm • Menu • QR)');
-                  }}
-                  className={`min-h-[2.55rem] px-2 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 active:scale-95 transition ${
-                    dockMode === 'top' ? theme.segActive : theme.itemIdle
-                  }`}
-                >
-                  <PanelTop className="w-4 h-4 shrink-0" />
-                  <span>Nổi Trên</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Hai công tắc tối ưu đặc chủng: Siêu Mượt CarPlay iOS & Màn Không Cảm Ứng (hiển thị gọn ngay trên 1 hàng không cần cuộn!) */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {onToggleTurboMode && (
-                <div className={`rounded-2xl border p-2.5 flex items-center justify-between gap-2 ${theme.well}`}>
-                  <div className="min-w-0">
-                    <p className={`text-xs font-black flex items-center gap-1.5 ${theme.text}`}>
-                      <Zap className="w-4 h-4 text-amber-400 shrink-0" />
-                      <span className="truncate">Siêu Mượt CarPlay (Turbo)</span>
-                    </p>
-                    <p className={`text-[0.68rem] font-semibold leading-tight mt-0.5 line-clamp-2 ${theme.textSub}`}>
-                      0% Blur GPU &amp; tối ưu WebGL 60fps trên VF5.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={onToggleTurboMode}
-                    className={`min-h-[2.35rem] px-3 rounded-xl border text-xs font-black shrink-0 active:scale-95 transition ${
-                      turboMode
-                        ? 'bg-emerald-500 border-emerald-400 text-slate-950 shadow'
-                        : theme.iconBtn
+            {/* Vùng né thanh bar dọc bên trái của Apple CarPlay (hiển thị NGAY phía trên màn hình 800x480 không cần cuộn!) */}
+            {onChangeCarplayLeftBarMode && (
+              <div className={`rounded-2xl border px-2 py-1.5 short:py-1 space-y-1 ${theme.well}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <p className={`text-[0.66rem] short:text-[0.62rem] font-extrabold uppercase tracking-wider ${theme.textMuted}`}>
+                    Né thanh bên trái Apple CarPlay
+                  </p>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[0.64rem] short:text-[0.6rem] font-mono font-extrabold border whitespace-nowrap ${
+                      carplayLeftBarPx > 0
+                        ? isLightTheme
+                          ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
+                          : 'bg-emerald-500/20 border-emerald-400/45 text-emerald-300'
+                        : theme.chipIdle
                     }`}
                   >
-                    {turboMode ? 'BẬT' : 'TẮT'}
-                  </button>
+                    {carplayLeftBarMode === 'auto'
+                      ? `Tự động • ${carplayLeftBarPx}px`
+                      : `${carplayLeftBarPx}px`}
+                  </span>
                 </div>
-              )}
+                <div className="grid grid-cols-6 gap-1">
+                  {(
+                    [
+                      { id: 'auto', label: 'Tự động' },
+                      { id: '0', label: 'Tắt' },
+                      { id: '56', label: '56px' },
+                      { id: '72', label: '72px' },
+                      { id: '88', label: '88px' },
+                      { id: '104', label: '104px' },
+                    ] as const
+                  ).map((opt) => {
+                    const active = carplayLeftBarMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          onChangeCarplayLeftBarMode(opt.id);
+                          showToast(
+                            opt.id === 'auto'
+                              ? '📐 Tự động né thanh trái CarPlay'
+                              : opt.id === '0'
+                              ? '📐 Đã tắt lề trái CarPlay (0px)'
+                              : `📐 Đã chừa lề trái ${opt.label} né CarPlay`
+                          );
+                        }}
+                        className={`min-h-[2.1rem] short:min-h-[1.85rem] px-1 rounded-xl border text-[0.68rem] short:text-[0.62rem] font-black flex items-center justify-center whitespace-nowrap active:scale-95 transition ${
+                          active ? theme.segActive : theme.itemIdle
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Hàng đáy gọn: Vị trí cụm Menu nổi + Màn không cảm ứng */}
+            <div className="grid grid-cols-4 gap-1.5 short:gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  handleChangeDockMode('right');
+                  setShowAppLauncher(false);
+                  showToast('➡️ Menu nổi bên Phải');
+                }}
+                className={`min-h-[2.15rem] short:min-h-[1.85rem] px-1.5 rounded-xl border text-[0.7rem] short:text-[0.63rem] font-black flex items-center justify-center gap-1 whitespace-nowrap active:scale-95 transition ${
+                  dockMode === 'right' ? theme.segActive : theme.itemIdle
+                }`}
+              >
+                <PanelRight className="w-3.5 h-3.5 shrink-0" />
+                <span>Dock Phải</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  handleChangeDockMode('bottom');
+                  setShowAppLauncher(false);
+                  showToast('⬇️ Menu nổi dưới Đáy');
+                }}
+                className={`min-h-[2.15rem] short:min-h-[1.85rem] px-1.5 rounded-xl border text-[0.7rem] short:text-[0.63rem] font-black flex items-center justify-center gap-1 whitespace-nowrap active:scale-95 transition ${
+                  dockMode === 'bottom' ? theme.segActive : theme.itemIdle
+                }`}
+              >
+                <PanelBottom className="w-3.5 h-3.5 shrink-0" />
+                <span>Dock Dưới</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  handleChangeDockMode('top');
+                  setShowAppLauncher(false);
+                  showToast('⬆️ Menu nổi trên Đầu');
+                }}
+                className={`min-h-[2.15rem] short:min-h-[1.85rem] px-1.5 rounded-xl border text-[0.7rem] short:text-[0.63rem] font-black flex items-center justify-center gap-1 whitespace-nowrap active:scale-95 transition ${
+                  dockMode === 'top' ? theme.segActive : theme.itemIdle
+                }`}
+              >
+                <PanelTop className="w-3.5 h-3.5 shrink-0" />
+                <span>Dock Trên</span>
+              </button>
 
               {onToggleNoTouchMode && (
-                <div className={`rounded-2xl border p-2.5 flex items-center justify-between gap-2 ${theme.well}`}>
-                  <div className="min-w-0">
-                    <p className={`text-xs font-black flex items-center gap-1.5 ${theme.text}`}>
-                      <Smartphone className="w-4 h-4 text-sky-400 shrink-0" />
-                      <span className="truncate">Màn không cảm ứng</span>
-                    </p>
-                    <p className={`text-[0.68rem] font-semibold leading-tight mt-0.5 line-clamp-2 ${theme.textSub}`}>
-                      Điều khiển 100% qua QR điện thoại.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onToggleNoTouchMode();
-                      setShowAppLauncher(false);
-                    }}
-                    className={`min-h-[2.35rem] px-3 rounded-xl border text-xs font-black shrink-0 active:scale-95 transition ${
-                      noTouchMode
-                        ? 'bg-emerald-500 border-emerald-400 text-slate-950 shadow'
-                        : theme.iconBtn
-                    }`}
-                  >
-                    {noTouchMode ? 'BẬT' : 'TẮT'}
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onToggleNoTouchMode();
+                    setShowAppLauncher(false);
+                  }}
+                  title="Bật chế độ màn hình không cảm ứng (điều khiển 100% qua QR điện thoại)"
+                  className={`min-h-[2.15rem] short:min-h-[1.85rem] px-1.5 rounded-xl border text-[0.7rem] short:text-[0.63rem] font-black flex items-center justify-center gap-1 whitespace-nowrap active:scale-95 transition ${
+                    noTouchMode
+                      ? 'bg-emerald-500 border-emerald-400 text-slate-950 shadow'
+                      : theme.itemIdle
+                  }`}
+                >
+                  <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                  <span>0-Chạm {noTouchMode ? 'BẬT' : ''}</span>
+                </button>
               )}
             </div>
           </div>
@@ -3398,7 +3486,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       {showScalePopover && !isFullscreen && (
         <div
           onClick={() => setShowScalePopover(false)}
-          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-3"
+          className="fixed inset-0 carplay-safe-fixed z-50 bg-black/60 flex items-center justify-center p-3"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -3504,7 +3592,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             className={
               isNowPlayingView
                 ? isFullscreen
-                  ? 'fixed inset-0 z-10 w-screen h-[100dvh] bg-black overflow-hidden'
+                  ? 'fixed inset-0 carplay-safe-fixed z-10 w-screen h-[100dvh] bg-black overflow-hidden'
                   : `flex flex-col justify-between min-h-0 h-full w-full mx-auto gap-2 short:gap-1.5 vshort:gap-1 ${
                       effectiveVideoMode
                         ? 'car:col-span-7 lg:col-span-8'
@@ -3667,7 +3755,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               className={
                 isNowPlayingView
                   ? isFullscreen
-                    ? 'fixed inset-0 w-screen h-[100dvh] bg-black overflow-hidden'
+                    ? 'fixed inset-0 carplay-safe-fixed w-screen h-[100dvh] bg-black overflow-hidden'
                     : 'media-stage relative h-48 xs:h-56 car:h-auto car:flex-1 car:min-h-0 w-full flex items-center justify-center'
                   : 'w-0 h-0 overflow-visible'
               }
@@ -3698,12 +3786,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     isPlaying && !isBuffering ? 'scale-100' : 'scale-[0.94]'
                   }`}
                 >
-                  <img
-                    key={`art-${streamData.id}`}
-                    src={streamData.thumbnailUrl}
-                    alt={streamData.title}
-                    className="w-full h-full object-cover animate-artwork-enter"
-                  />
+                  {streamData.thumbnailUrl ? (
+                    <img
+                      key={`art-${streamData.id}`}
+                      src={streamData.thumbnailUrl}
+                      alt={streamData.title}
+                      className="w-full h-full object-cover animate-artwork-enter"
+                    />
+                  ) : (
+                    <div className="w-full h-full bg-slate-900 flex items-center justify-center">
+                      <Music className="w-12 h-12 text-sky-400/70" />
+                    </div>
+                  )}
 
                   {heartBurst && (
                     <div className="absolute inset-0 z-30 bg-black/25 flex items-center justify-center pointer-events-none">
@@ -3779,7 +3873,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 className={
                   showVideoInViewport
                     ? isFullscreen
-                      ? 'fixed inset-0 z-10 w-screen h-[100dvh] bg-black overflow-hidden cursor-pointer'
+                      ? 'fixed inset-0 carplay-safe-fixed z-10 w-screen h-[100dvh] bg-black overflow-hidden cursor-pointer'
                       : 'car-video-fit relative overflow-hidden rounded-2xl sm:rounded-3xl bg-black border border-white/15 shadow-[0_18px_50px_rgba(0,0,0,0.75)] animate-artwork-enter cursor-pointer'
                     : showVideoInCockpit
                     ? `fixed z-20 overflow-hidden rounded-2xl bg-black border border-white/15 shadow-xl cursor-pointer ${
@@ -3974,7 +4068,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 onTouchStart={isFullscreen ? armCinemaBarAutoHide : undefined}
                 className={
                   isFullscreen
-                    ? 'fixed bottom-0 inset-x-0 z-[220] bg-gradient-to-t from-black/95 via-black/82 to-transparent pt-7 pb-3 px-4 flex flex-col gap-1 animate-ios-mini-up'
+                    ? 'fixed bottom-0 right-0 carplay-safe-fixed z-[220] bg-gradient-to-t from-black/95 via-black/82 to-transparent pt-7 pb-3 px-4 flex flex-col gap-1 animate-ios-mini-up'
                     : 'shrink-0 w-full flex flex-col gap-1 short:gap-0.5'
                 }
               >
@@ -4639,6 +4733,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             onVideoSlotRectChange={handleCockpitVideoSlotRectChange}
             onDraggingSplitChange={setIsDraggingCockpitSplit}
             streamData={streamData}
+            isLoadingTrack={isLoading}
+            isMusicOffline={isMusicOffline}
+            onRetryInitialMusic={onRetryInitialMusic}
             isPlaying={isPlaying}
             isBuffering={isBuffering}
             displayedTime={displayedTime}

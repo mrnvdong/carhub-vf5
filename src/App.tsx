@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useCallback, useRef, Suspense } from 'react';
-import { RefreshCw, Search, Mic, WifiOff } from 'lucide-react';
 import { VideoPlayer } from './components/VideoPlayer';
 import type { MovieExternalCommand } from './components/MoviesView';
 
@@ -23,6 +22,7 @@ import {
   UserPlaylist,
   NightMode,
   MapTheme,
+  CarPlayLeftBarMode,
   SavedPlace,
   PendingNavTarget,
   MovieItem,
@@ -87,15 +87,64 @@ function detectCarPlayOrCompactCarEnv(): boolean {
 }
 
 function buildEmbedStreamData(video: VideoItem): StreamData {
+  const isStandby = video.id === 'offline_standby' || video.id === 'loading_standby';
   return {
     id: video.id,
     title: video.title,
     uploader: video.uploaderName,
-    thumbnailUrl: video.thumbnail || `https://i.ytimg.com/vi/${video.id}/hqdefault.jpg`,
+    thumbnailUrl:
+      video.thumbnail || (isStandby ? '' : `https://i.ytimg.com/vi/${video.id}/hqdefault.jpg`),
     duration: video.duration || 0,
     playbackType: 'direct',
     source: 'youtube-homeserver',
   };
+}
+
+const LOADING_STANDBY_VIDEO: VideoItem = {
+  id: 'loading_standby',
+  source: 'youtube',
+  title: 'Đang tải danh sách nhạc VF5...',
+  uploaderName: 'CarHub VF5 • YouTube HomeServer',
+  thumbnail: '',
+  duration: 0,
+  durationText: '',
+};
+
+const OFFLINE_STANDBY_VIDEO: VideoItem = {
+  id: 'offline_standby',
+  source: 'youtube',
+  title: 'Chế độ lái xe Ngoại tuyến (GPS & Bản đồ VF5)',
+  uploaderName: 'CarHub VF5',
+  thumbnail: '',
+  duration: 0,
+  durationText: '',
+};
+
+const VALID_CARPLAY_LEFT_BAR_MODES = new Set<CarPlayLeftBarMode>([
+  'auto',
+  '0',
+  '56',
+  '72',
+  '88',
+  '104',
+]);
+
+function computeCarPlayLeftBarPx(mode: CarPlayLeftBarMode, w: number, h: number): number {
+  if (mode !== 'auto') {
+    const n = Number(mode);
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  }
+  if (typeof navigator === 'undefined') return 0;
+  const ua = navigator.userAgent || '';
+  const isIOS =
+    /iPhone|iPad|iPod/i.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const aspect = w / Math.max(h, 1);
+  // Apple CarPlay (APTV / asCar / CarBridge WKWebView): thanh bar dọc bên trái chiếm ~68-84px
+  if (isIOS && aspect >= 1.35 && h <= 820) {
+    return w >= 1100 ? 84 : w >= 860 ? 74 : 68;
+  }
+  return 0;
 }
 
 function mergeUniqueTracks(incoming: VideoItem[], existing: VideoItem[]): VideoItem[] {
@@ -124,6 +173,48 @@ export const App: React.FC = () => {
     } catch {}
     return detectCarPlayOrCompactCarEnv();
   });
+
+  // Vùng chừa an toàn bên trái cho thanh hệ thống Apple CarPlay (tự động nhận diện CarPlay iOS hoặc chọn tay 0/56/72/88/104px)
+  const [carplayLeftBarMode, setCarplayLeftBarMode] = useState<CarPlayLeftBarMode>(() => {
+    try {
+      if (typeof window !== 'undefined') {
+        const q = (new URLSearchParams(window.location.search).get('leftbar') || '').trim() as CarPlayLeftBarMode;
+        if (VALID_CARPLAY_LEFT_BAR_MODES.has(q)) {
+          localStorage.setItem('carhub_carplay_left_bar_v1', q);
+          return q;
+        }
+      }
+      const saved = localStorage.getItem('carhub_carplay_left_bar_v1') as CarPlayLeftBarMode | null;
+      if (saved && VALID_CARPLAY_LEFT_BAR_MODES.has(saved)) return saved;
+    } catch {}
+    return 'auto';
+  });
+
+  const [carplayLeftBarPx, setCarplayLeftBarPx] = useState<number>(() => {
+    if (typeof window === 'undefined') return 0;
+    return computeCarPlayLeftBarPx(
+      carplayLeftBarMode,
+      window.innerWidth || 800,
+      window.innerHeight || 480
+    );
+  });
+
+  const handleChangeCarplayLeftBarMode = useCallback((next: CarPlayLeftBarMode) => {
+    setCarplayLeftBarMode(next);
+    try {
+      localStorage.setItem('carhub_carplay_left_bar_v1', next);
+    } catch {}
+    if (typeof window !== 'undefined') {
+      const px = computeCarPlayLeftBarPx(next, window.innerWidth || 800, window.innerHeight || 480);
+      setCarplayLeftBarPx(px);
+      document.documentElement.style.setProperty('--carplay-user-left-inset', `${px}px`);
+      document.documentElement.dataset.carplayBar = next;
+      window.requestAnimationFrame(() => {
+        window.dispatchEvent(new Event('resize'));
+        window.setTimeout(() => window.dispatchEvent(new Event('resize')), 100);
+      });
+    }
+  }, []);
 
   useEffect(() => {
     try {
@@ -423,12 +514,12 @@ export const App: React.FC = () => {
     }
   }, [noTouchMode]);
 
-  // Nạp ngầm hộp Tìm kiếm (12KB) sau 1.2s khi rảnh để lần bấm "Tìm / Giọng nói" đầu tiên trên xe mở tức thì 0ms!
+  // Nạp ngầm hộp Tìm kiếm (12KB) sau 3.5s khi rảnh để không tranh băng thông lúc khởi động Cockpit!
   useEffect(() => {
     if (copilotCode) return;
     const t = window.setTimeout(() => {
       import('./components/CarSearchModal').catch(() => {});
-    }, 1200);
+    }, 3500);
     return () => window.clearTimeout(t);
   }, [copilotCode]);
 
@@ -467,21 +558,27 @@ export const App: React.FC = () => {
     currentVideoRef.current = currentVideo;
   }, [currentVideo]);
 
-  // Adaptive root font-size scaling cho MỌI màn hình: VF5 8" bé (640x360 / 800x480 / 980x552 / 1280x720 CarPlay), màn TO (10–15"), Ultrawide & điện thoại!
+  // Adaptive root font-size scaling + đồng bộ vùng né thanh trái Apple CarPlay cho MỌI màn hình!
   useEffect(() => {
     const applyResponsiveRootScale = () => {
       const h = window.innerHeight || 480;
       const w = window.innerWidth || 800;
-      const aspect = w / Math.max(h, 1);
+      const leftBarPx = computeCarPlayLeftBarPx(carplayLeftBarMode, w, h);
+      setCarplayLeftBarPx(leftBarPx);
+      document.documentElement.style.setProperty('--carplay-user-left-inset', `${leftBarPx}px`);
+      document.documentElement.dataset.carplayBar = carplayLeftBarMode;
+
+      const effectiveW = Math.max(320, w - leftBarPx);
+      const aspect = effectiveW / Math.max(h, 1);
       const ua = navigator.userAgent || '';
       const isIOS =
         /iPhone|iPad|iPod/i.test(ua) ||
         (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
       const screenClass =
-        w < 560
+        effectiveW < 560
           ? 'portrait'
-          : w >= 980 && aspect >= 2.05
+          : effectiveW >= 980 && aspect >= 2.05
           ? 'ultrawide'
           : h <= 540
           ? 'compact-car'
@@ -494,15 +591,15 @@ export const App: React.FC = () => {
         // CarPlay @2x siêu thấp (640x360)
         basePx = 14.5;
       } else if (h <= 520) {
-        // CarPlay 800x480 / 720x432
-        basePx = 15.5;
-      } else if (isIOS && aspect >= 1.35 && w >= 880) {
+        // CarPlay 800x480 / 720x432 (giảm nhẹ khi đang chừa thanh trái CarPlay để không chật thẻ Cockpit)
+        basePx = effectiveW < 700 ? 14.8 : 15.5;
+      } else if (isIOS && aspect >= 1.35 && effectiveW >= 840) {
         // iOS CarPlay WKWebView giả lập desktop (980x552 / 1280x720) chiếu lên màn VF5 8 inch -> bù chữ lớn hơn hẳn!
-        basePx = w >= 1150 ? 19.0 : 17.8;
-      } else if (w >= 1180 && h >= 660) {
+        basePx = effectiveW >= 1060 ? 18.8 : 17.5;
+      } else if (effectiveW >= 1120 && h >= 660) {
         // VF5 8" 1280x720 @1x, Android Box 1280x720, Tablet/Desktop lớn
         basePx = 18.0;
-      } else if (w < 560) {
+      } else if (effectiveW < 560) {
         basePx = 15.5;
       }
 
@@ -517,8 +614,17 @@ export const App: React.FC = () => {
           ? 1.38
           : 1.56;
 
-      // Trần an toàn rộng rãi theo chiều cao thực để chế độ To VF5 (140%) & Siêu Đại 8" (158%) chênh lệch rõ rệt và không tràn khung!
-      const maxSafe = h <= 390 ? 19.8 : h <= 500 ? 24.4 : h <= 640 ? 26.8 : 29.8;
+      // Trần an toàn rộng rãi theo chiều cao & bề ngang thực để chế độ To VF5 (140%) & Siêu Đại 8" (158%) chênh lệch rõ rệt và không tràn khung!
+      const maxSafe =
+        h <= 390
+          ? 19.5
+          : h <= 500
+          ? effectiveW < 700
+            ? 22.8
+            : 24.4
+          : h <= 640
+          ? 26.8
+          : 29.8;
       const finalPx = Math.min(maxSafe, Math.max(14.0, Math.round(basePx * multiplier * 10) / 10));
       document.documentElement.style.fontSize = `${finalPx}px`;
     };
@@ -534,7 +640,7 @@ export const App: React.FC = () => {
       window.removeEventListener('resize', applyResponsiveRootScale);
       window.visualViewport?.removeEventListener('resize', applyResponsiveRootScale);
     };
-  }, [uiScale]);
+  }, [uiScale, carplayLeftBarMode]);
 
   // Screen Wake Lock
   useEffect(() => {
@@ -1638,192 +1744,119 @@ export const App: React.FC = () => {
   }
 
   const theme = getCarTheme(isLightTheme);
+  // Luôn mở thẳng Cockpit & VideoPlayer ngay khung hình đầu tiên (0ms chờ /api/search, nạp Bản đồ 3D song song với danh sách nhạc!)
+  const activeVideo = currentVideo || (isLoadingVideos ? LOADING_STANDBY_VIDEO : OFFLINE_STANDBY_VIDEO);
+  const activeStreamData = currentVideo
+    ? streamData || buildEmbedStreamData(currentVideo)
+    : buildEmbedStreamData(activeVideo);
+  const isInitialMusicLoading = !currentVideo && isLoadingVideos;
+  const isMusicOffline = !currentVideo && !isLoadingVideos;
+
+  const handleRetryInitialMusic = useCallback(() => {
+    const cat = selectedCategory || 'remix';
+    loadCategory(cat, getCategoryQuery(cat), false);
+  }, [selectedCategory, loadCategory]);
 
   return (
     <div
       className={`car-app-shell w-full ${theme.shell} flex flex-col overflow-hidden transition-colors duration-300`}
     >
       <main className="flex-1 min-h-0 w-full h-full">
-        {currentVideo ? (
-          <VideoPlayer
-            streamData={streamData || buildEmbedStreamData(currentVideo)}
-            isLoading={false}
-            railSection={railSection}
-            onChangeRailSection={setRailSection}
-            onNext={handleNext}
-            onPrev={handlePrev}
-            hasNext={hasNext}
-            hasPrev={hasPrev}
-            isFavorite={isFavorite}
-            onToggleFavorite={toggleFavoriteCurrent}
-            viewMode={viewMode}
-            onViewModeChange={handleViewModeChange}
-            isShuffle={isShuffle}
-            onToggleShuffle={() => setIsShuffle((s) => !s)}
-            repeatMode={repeatMode}
-            onToggleRepeat={handleToggleRepeat}
-            playbackQueue={activePlaybackList}
-            browseVideos={browseVideos}
-            queueSource={queueSource}
-            currentVideoId={currentVideo.id}
-            onSelectQueueVideo={(v) => playVideo(v)}
-            onSelectBrowseVideo={(v, source, plId) => {
-              playVideo(v, source, plId);
-              setRailSection('nowPlaying');
-            }}
-            isLoadingBrowse={railSection === 'browse' && isLoadingVideos}
-            hasMoreExplore={Boolean(nextContinuation)}
-            isLoadingMoreExplore={isLoadingMore}
-            onLoadMoreExplore={loadMoreExplore}
-            selectedCategory={selectedCategory}
-            onSelectCategory={(catId, q) => loadCategory(catId, q, false)}
-            searchQuery={searchQuery}
-            favoritesCount={totalSavedCount}
-            favoritesOnlyCount={favorites.length}
-            historyCount={history.length}
-            onClearHistory={handleClearHistory}
-            onOpenSearchModal={handleOpenSearchModal}
-            uiScale={uiScale}
-            onChangeUiScale={setUiScale}
-            autoSkipEnabled={autoSkipEnabled}
-            onToggleAutoSkip={() => setAutoSkipEnabled((v) => !v)}
-            playlists={playlists}
-            selectedPlaylistId={selectedPlaylistId}
-            onSelectPlaylistId={setSelectedPlaylistId}
-            syncCode={syncCode}
-            onSaveSyncCode={setSyncCode}
-            onOpenSyncModal={handleOpenSyncModal}
-            onBoostRemotePolling={handleBoostRemotePolling}
-            nightMode={nightMode}
-            isNightDimmed={isNightDimmed}
-            onCycleNightMode={handleToggleDayNight}
-            mapTheme={mapTheme}
-            onChangeMapTheme={setMapTheme}
-            isLightTheme={isLightTheme}
-            isMixActive={queueSource === 'mix'}
-            isLoadingMix={isLoadingMix}
-            onStartAutoMix={handleStartAutoMix}
-            savedPlaces={savedPlaces}
-            onSavePlace={handleSavePlace}
-            onRemoveSavedPlace={handleRemoveSavedPlace}
-            incomingNavTarget={incomingNavTarget}
-            onConsumeIncomingNav={handleConsumeIncomingNav}
-            turboMode={turboMode}
-            onToggleTurboMode={() => {
-              setTurboMode((prev) => {
-                const next = !prev;
-                notifyApp(
-                  next
-                    ? '⚡ Đã bật Chế độ Siêu Mượt CarPlay (0% Blur GPU • Tối ưu WebGL)'
-                    : '✨ Đã tắt Chế độ Siêu Mượt (bật lại hiệu ứng nền & nhà 3D đầy đủ)'
-                );
-                return next;
-              });
-            }}
-            syncPullNonce={syncPullNonce}
-            movieCommand={movieCommand}
-            footballCommand={footballCommand}
-            tvChannelCommand={tvChannelCommand}
-            newsAutoPlayNonce={newsAutoPlayNonce}
-            hudOpenNonce={hudOpenNonce}
-            remoteTogglePlayNonce={remoteTogglePlayNonce}
-            forceMusicFocusNonce={forceMusicFocusNonce}
-            remoteUiCommand={remoteUiCommand}
-            noTouchMode={noTouchMode}
-            onToggleNoTouchMode={handleToggleNoTouchMode}
-            externalNotice={externalNotice}
-            onStartRouteToTarget={setIncomingNavTarget}
-            remoteHost={remoteHost}
-          />
-        ) : isLoadingVideos ? (
-          <div
-            className={`w-full h-full ${theme.shell} flex flex-col items-center justify-center gap-3 text-center p-6`}
-          >
-            <div className="w-11 h-11 border-4 border-rose-500 border-t-transparent rounded-full animate-spin" />
-            <p className={`text-base font-bold ${theme.text}`}>
-              {viewMode === 'classic'
-                ? 'Đang chuẩn bị trình phát Video cho VF5...'
-                : 'Đang tải danh sách nhạc cho VF5...'}
-            </p>
-          </div>
-        ) : (
-          <div
-            className={`w-full h-full ${theme.shell} flex flex-col items-center justify-center gap-4 text-center p-6`}
-          >
-            <WifiOff className="w-12 h-12 text-rose-500" />
-            <div className="max-w-md">
-              <h2 className={`text-lg font-extrabold ${theme.text}`}>
-                Chưa tải được danh sách nhạc (Sóng 4G yếu)
-              </h2>
-              <p className={`text-xs sm:text-sm ${theme.textSub} mt-1`}>
-                Kiểm tra kết nối mạng trên iPhone hoặc bấm Thử lại khi xe đã ra khỏi tầng hầm.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center justify-center gap-3">
-              <button
-                type="button"
-                onClick={() =>
-                  loadCategory(
-                    selectedCategory || 'remix',
-                    getCategoryQuery(selectedCategory || 'remix'),
-                    false
-                  )
-                }
-                className={`min-h-[46px] px-5 rounded-full font-extrabold text-sm flex items-center gap-2 shadow-lg active:scale-95 transition ${theme.primaryCta}`}
-              >
-                <RefreshCw className="w-4 h-4" />
-                <span>Thử lại ngay</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleOpenSearchModal(false)}
-                className={`min-h-[46px] px-5 rounded-full border font-extrabold text-sm flex items-center gap-2 active:scale-95 transition ${theme.iconBtn}`}
-              >
-                <Search className="w-4 h-4" />
-                <span>Tìm kiếm</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const standby: VideoItem = {
-                    id: 'offline_standby',
-                    source: 'youtube',
-                    title: 'Chế độ lái xe Ngoại tuyến (GPS & Bản đồ VF5)',
-                    uploaderName: 'CarHub VF5',
-                    thumbnail: '',
-                    duration: 0,
-                    durationText: '',
-                  };
-                  setCurrentVideo(standby);
-                  setStreamData(buildEmbedStreamData(standby));
-                  setRailSection('cockpit');
-                }}
-                className="min-h-[46px] px-5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-sm flex items-center gap-2 shadow-lg active:scale-95 transition"
-              >
-                <span>🗺️ Vào Cockpit Ngoại tuyến</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleOpenSyncModal('sync')}
-                className={`min-h-[46px] px-4 rounded-full border font-extrabold text-sm flex items-center gap-2 active:scale-95 transition ${theme.iconBtn}`}
-              >
-                <span>☁️ Đồng bộ Mã Xe</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleOpenSearchModal(true)}
-                className={`min-h-[46px] px-4 rounded-full border font-extrabold text-sm flex items-center gap-2 active:scale-95 transition ${
-                  isLightTheme
-                    ? 'bg-rose-600 border-rose-600 text-white hover:bg-rose-700'
-                    : 'bg-rose-500/25 border-rose-400/45 text-rose-200 hover:bg-rose-500/35'
-                }`}
-              >
-                <Mic className="w-4 h-4" />
-                <span>Giọng nói</span>
-              </button>
-            </div>
-          </div>
-        )}
+        <VideoPlayer
+          streamData={activeStreamData}
+          isLoading={isInitialMusicLoading}
+          isMusicOffline={isMusicOffline}
+          onRetryInitialMusic={handleRetryInitialMusic}
+          railSection={railSection}
+          onChangeRailSection={setRailSection}
+          onNext={handleNext}
+          onPrev={handlePrev}
+          hasNext={hasNext}
+          hasPrev={hasPrev}
+          isFavorite={isFavorite}
+          onToggleFavorite={toggleFavoriteCurrent}
+          viewMode={viewMode}
+          onViewModeChange={handleViewModeChange}
+          isShuffle={isShuffle}
+          onToggleShuffle={() => setIsShuffle((s) => !s)}
+          repeatMode={repeatMode}
+          onToggleRepeat={handleToggleRepeat}
+          playbackQueue={activePlaybackList}
+          browseVideos={browseVideos}
+          queueSource={queueSource}
+          currentVideoId={activeVideo.id}
+          onSelectQueueVideo={(v) => playVideo(v)}
+          onSelectBrowseVideo={(v, source, plId) => {
+            playVideo(v, source, plId);
+            setRailSection('nowPlaying');
+          }}
+          isLoadingBrowse={railSection === 'browse' && isLoadingVideos}
+          hasMoreExplore={Boolean(nextContinuation)}
+          isLoadingMoreExplore={isLoadingMore}
+          onLoadMoreExplore={loadMoreExplore}
+          selectedCategory={selectedCategory}
+          onSelectCategory={(catId, q) => loadCategory(catId, q, false)}
+          searchQuery={searchQuery}
+          favoritesCount={totalSavedCount}
+          favoritesOnlyCount={favorites.length}
+          historyCount={history.length}
+          onClearHistory={handleClearHistory}
+          onOpenSearchModal={handleOpenSearchModal}
+          uiScale={uiScale}
+          onChangeUiScale={setUiScale}
+          carplayLeftBarMode={carplayLeftBarMode}
+          carplayLeftBarPx={carplayLeftBarPx}
+          onChangeCarplayLeftBarMode={handleChangeCarplayLeftBarMode}
+          autoSkipEnabled={autoSkipEnabled}
+          onToggleAutoSkip={() => setAutoSkipEnabled((v) => !v)}
+          playlists={playlists}
+          selectedPlaylistId={selectedPlaylistId}
+          onSelectPlaylistId={setSelectedPlaylistId}
+          syncCode={syncCode}
+          onSaveSyncCode={setSyncCode}
+          onOpenSyncModal={handleOpenSyncModal}
+          onBoostRemotePolling={handleBoostRemotePolling}
+          nightMode={nightMode}
+          isNightDimmed={isNightDimmed}
+          onCycleNightMode={handleToggleDayNight}
+          mapTheme={mapTheme}
+          onChangeMapTheme={setMapTheme}
+          isLightTheme={isLightTheme}
+          isMixActive={queueSource === 'mix'}
+          isLoadingMix={isLoadingMix}
+          onStartAutoMix={handleStartAutoMix}
+          savedPlaces={savedPlaces}
+          onSavePlace={handleSavePlace}
+          onRemoveSavedPlace={handleRemoveSavedPlace}
+          incomingNavTarget={incomingNavTarget}
+          onConsumeIncomingNav={handleConsumeIncomingNav}
+          turboMode={turboMode}
+          onToggleTurboMode={() => {
+            setTurboMode((prev) => {
+              const next = !prev;
+              notifyApp(
+                next
+                  ? '⚡ Đã bật Chế độ Siêu Mượt CarPlay (0% Blur GPU • Tối ưu WebGL)'
+                  : '✨ Đã tắt Chế độ Siêu Mượt (bật lại hiệu ứng nền & nhà 3D đầy đủ)'
+              );
+              return next;
+            });
+          }}
+          syncPullNonce={syncPullNonce}
+          movieCommand={movieCommand}
+          footballCommand={footballCommand}
+          tvChannelCommand={tvChannelCommand}
+          newsAutoPlayNonce={newsAutoPlayNonce}
+          hudOpenNonce={hudOpenNonce}
+          remoteTogglePlayNonce={remoteTogglePlayNonce}
+          forceMusicFocusNonce={forceMusicFocusNonce}
+          remoteUiCommand={remoteUiCommand}
+          noTouchMode={noTouchMode}
+          onToggleNoTouchMode={handleToggleNoTouchMode}
+          externalNotice={externalNotice}
+          onStartRouteToTarget={setIncomingNavTarget}
+          remoteHost={remoteHost}
+        />
       </main>
 
       {isSearchModalOpen && (
