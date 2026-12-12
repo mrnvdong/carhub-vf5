@@ -1584,7 +1584,7 @@ export const App: React.FC = () => {
         notifyApp(
           intent.query
             ? `⚽ Đang tìm trận bóng đá "${intent.query}"...`
-            : '⚽ Đang mở Bóng Đá Trực Tiếp 4 nguồn BLV Việt...'
+            : '⚽ Đang mở Bóng Đá Trực Tiếp 5 nguồn BLV Việt...'
         );
         return true;
       }

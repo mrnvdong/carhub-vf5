@@ -190,22 +190,23 @@ export function parseVietnameseVoiceCommand(rawInput: string): VoiceCommandInten
     return { type: 'search_movie', query: (movieMatch[1] || '').trim() };
   }
 
-  // 9.5) Mở / Tìm trận Bóng Đá Trực Tiếp (Cola TV / Xôi Chè / Gà Vàng / Xôi Lạc)
+  // 9.5) Mở / Tìm trận Bóng Đá Trực Tiếp (Cola TV / Xôi Chè / Gà Vàng / Xôi Lạc / Sút Bóng)
   if (
-    /^(mo |bat |xem |truc tiep |lich )?(bong da|da bong|ga vang|xoi lac|xoi che|cola tv)/.test(
+    /^(mo |bat |xem |truc tiep |lich )?(bong da|da bong|ga vang|xoi lac|xoi che|cola tv|sut ?bong)/.test(
       norm
     ) ||
     /^(xem tran|mo tran|tim tran)\s+/.test(norm)
   ) {
     let source: 'all' | FootballSourceId = 'all';
-    if (norm.includes('ga vang')) source = 'gavang';
+    if (/\bsut ?bong\b/.test(norm)) source = 'sutbong';
+    else if (norm.includes('ga vang')) source = 'gavang';
     else if (norm.includes('xoi lac')) source = 'xoilac';
     else if (norm.includes('xoi che')) source = 'xoiche';
     else if (norm.includes('cola')) source = 'cola';
 
     const cleanedTeam = raw
       .replace(
-        /^(?:mở|mo|bật|bat|xem|tìm|tim|trực tiếp|truc tiep|lịch|lich)\s+(?:trực tiếp\s+|truc tiep\s+)?(?:bóng đá|bong da|đá bóng|da bong|trận đấu|tran dau|trận|tran|gà vàng|ga vang|xôi lạc|xoi lac|xôi chè|xoi che|cola tv|cola)\s*/i,
+        /^(?:(?:mở|mo|bật|bat|xem|tìm|tim|trực tiếp|truc tiep|lịch|lich)\s+)?(?:trực tiếp\s+|truc tiep\s+)?(?:bóng đá|bong da|đá bóng|da bong|trận đấu|tran dau|trận|tran|gà vàng|ga vang|xôi lạc|xoi lac|xôi chè|xoi che|cola tv|cola|sút bóng tv|sut bong tv|sutbong tv|sút bóng|sut bong|sutbong)\s*/i,
         ''
       )
       .replace(/^(?:hôm nay|hom nay|trực tiếp|truc tiep|live|ngay|luôn|luon)\s*$/i, '')

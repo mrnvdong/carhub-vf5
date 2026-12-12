@@ -135,6 +135,7 @@ export const FootballView: React.FC<FootballViewProps> = ({
   const listAbortRef = useRef<AbortController | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
   const isCleaningUpRef = useRef<boolean>(false);
+  const playSeqRef = useRef<number>(0);
   const handledCmdNonceRef = useRef<number>(0);
   const autoFailoverTriedRef = useRef<Set<string>>(new Set());
 
@@ -333,9 +334,10 @@ export const FootballView: React.FC<FootballViewProps> = ({
 
   const activeStream: FootballStreamOption | null = streams[activeStreamIdx] || null;
 
-  // Dọn sạch hls.js & video element
+  // Dọn sạch hls.js & video element (KHÔNG gọi v.load() sau removeAttribute('src') để tránh Safari bắn onError giả)
   const cleanupPlayer = useCallback(() => {
     isCleaningUpRef.current = true;
+    playSeqRef.current += 1;
     if (hlsRef.current) {
       try {
         hlsRef.current.destroy();
@@ -347,7 +349,6 @@ export const FootballView: React.FC<FootballViewProps> = ({
       try {
         v.pause();
         v.removeAttribute('src');
-        v.load();
       } catch {}
     }
     window.setTimeout(() => {
@@ -405,6 +406,7 @@ export const FootballView: React.FC<FootballViewProps> = ({
 
     let cancelled = false;
     cleanupPlayer();
+    const mySeq = ++playSeqRef.current;
     setPlayError(null);
     setIsBuffering(true);
     setIsPlaying(false);
@@ -414,7 +416,7 @@ export const FootballView: React.FC<FootballViewProps> = ({
     const playUrl = effectiveProxy ? activeStream.proxyUrl : activeStream.url;
 
     const onFatalFail = () => {
-      if (cancelled || isCleaningUpRef.current) return;
+      if (cancelled || isCleaningUpRef.current || playSeqRef.current !== mySeq) return;
       if (tryAutoFailover(activeStream, effectiveProxy)) return;
       setIsBuffering(false);
       setIsPlaying(false);
@@ -425,6 +427,8 @@ export const FootballView: React.FC<FootballViewProps> = ({
 
     const startPlayback = async () => {
       if (supportsNativeHls(video)) {
+        isCleaningUpRef.current = false;
+        video.dataset.playSeq = String(mySeq);
         video.src = playUrl;
         video.load();
         video.play().catch(() => {});
@@ -433,9 +437,11 @@ export const FootballView: React.FC<FootballViewProps> = ({
 
       try {
         const HlsMod = await import('hls.js');
-        if (cancelled) return;
+        if (cancelled || playSeqRef.current !== mySeq) return;
         const Hls = HlsMod.default;
         if (!Hls || !Hls.isSupported()) {
+          isCleaningUpRef.current = false;
+          video.dataset.playSeq = String(mySeq);
           video.src = playUrl;
           video.load();
           video.play().catch(() => {});
@@ -607,7 +613,7 @@ export const FootballView: React.FC<FootballViewProps> = ({
               <p className={`text-[0.68rem] font-semibold truncate hidden sm:block short:hidden ${theme.textSub}`}>
                 {activeMatch
                   ? `${activeMatch.league} • ${activeMatch.sourceLabel}`
-                  : '4 nguồn BLV Tiếng Việt'}
+                  : '5 nguồn BLV Tiếng Việt'}
               </p>
             </div>
           </div>
@@ -729,7 +735,16 @@ export const FootballView: React.FC<FootballViewProps> = ({
               if (v && v.readyState < 3) setIsBuffering(true);
             }}
             onError={() => {
-              if (isCleaningUpRef.current || hlsRef.current) return;
+              const v = videoRef.current;
+              if (
+                isCleaningUpRef.current ||
+                hlsRef.current ||
+                !v ||
+                !v.getAttribute('src') ||
+                v.dataset.playSeq !== String(playSeqRef.current)
+              ) {
+                return;
+              }
               if (activeStream) {
                 const effProxy = useProxy || activeStream.needsProxy;
                 if (tryAutoFailover(activeStream, effProxy)) return;
@@ -851,7 +866,7 @@ export const FootballView: React.FC<FootballViewProps> = ({
               <div className="max-w-sm space-y-1">
                 <p className="text-base font-black text-white">Sẵn sàng lên sóng bóng đá</p>
                 <p className="text-xs font-semibold text-slate-300 leading-relaxed">
-                  Tổng hợp trực tiếp 4 nguồn BLV Tiếng Việt (Cola TV, Xôi Chè, Gà Vàng, Xôi Lạc).
+                  Tổng hợp trực tiếp 5 nguồn BLV Tiếng Việt (Cola TV, Xôi Chè, Gà Vàng, Xôi Lạc, Sút Bóng).
                   Chạm một trận ở danh sách bên cạnh để phát ngay.
                 </p>
               </div>
@@ -1159,7 +1174,7 @@ export const FootballView: React.FC<FootballViewProps> = ({
             </button>
           </div>
 
-          {/* Thanh 2: Bộ chọn nguồn 4 nhà đài (1 hàng cuộn ngang siêu gọn) */}
+          {/* Thanh 2: Bộ chọn nguồn 5 nhà đài (1 hàng cuộn ngang siêu gọn) */}
           <div className="flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0">
             {FOOTBALL_SOURCES.map((src) => {
               const active = selectedSource === src.id;
@@ -1188,7 +1203,7 @@ export const FootballView: React.FC<FootballViewProps> = ({
               <div className="h-full flex flex-col items-center justify-center gap-2 py-8 text-center">
                 <Loader2 className="w-7 h-7 text-emerald-500 animate-spin" />
                 <p className={`text-xs sm:text-sm font-bold ${theme.textSub}`}>
-                  Đang tải lịch bóng đá 4 nguồn BLV...
+                  Đang tải lịch bóng đá 5 nguồn BLV...
                 </p>
               </div>
             ) : listError && matches.length === 0 ? (

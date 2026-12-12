@@ -1,9 +1,10 @@
 // Cloudflare Pages Function: /api/football
-// Live Football Streaming Engine 4 nguồn BLV Tiếng Việt chuẩn CarPlay / VF5:
+// Live Football Streaming Engine 5 nguồn BLV Tiếng Việt chuẩn CarPlay / VF5:
 // 1. Cola TV   (https://colatv111.live -> https://api.cltvlv.com) — BLV Việt + Official HD, Direct CORS HLS
 // 2. Xôi Chè   (https://xoiche.live/api/matches/)                 — BLV Việt + Tỷ số & Phút trực tiếp, Direct CORS HLS
 // 3. Gà Vàng   (https://gavang69.com -> /v2/match-streams)        — BLV Việt đa CDN Alibaba/Tencent (qua Proxy Referer)
-// 4. Xôi Lạc   (https://xoilacz.ca -> list_stream -> urlStream)   — BLV Việt + tự chuyển .flv -> .m3u8 chuẩn Safari/CarPlay
+// 4. Xôi Lạc   (https://xoilacz.ca -> list_stream -> urlStream)   — BLV Việt, embed iPhone Safari UA -> .m3u8 đã ký (qua Proxy Referer)
+// 5. Sút Bóng  (https://sutbongtv.tv + biz.vnres.co livingRoom)   — BLV Việt, pull.niues.live Direct CORS HLS
 
 import {
   buildTrustedJsonHeaders,
@@ -13,7 +14,9 @@ import {
   safeFetchExternal,
 } from '../_lib/security';
 
-export type FootballSourceId = 'cola' | 'xoiche' | 'gavang' | 'xoilac';
+export type FootballSourceId = 'cola' | 'xoiche' | 'gavang' | 'xoilac' | 'sutbong';
+
+const FOOTBALL_SOURCE_IDS: FootballSourceId[] = ['cola', 'xoiche', 'gavang', 'xoilac', 'sutbong'];
 
 interface FootballStreamOption {
   id: string;
@@ -55,7 +58,13 @@ const COLA_DOMAIN = 'colatv111.live';
 const COLA_API_BASE = 'https://api.cltvlv.com';
 const XOICHE_BASE = 'https://xoiche.live';
 const GAVANG_ENTRY = 'https://gavang69.com/';
-const XOILAC_ENTRY = 'https://xoilacz.ca/';
+const XOILAC_ENTRIES = ['https://xoilacz.ca/', 'https://xoilaczlz.co/'];
+const SUTBONG_ENTRIES = ['https://sutbongtv.tv/', 'https://sutbong.tv/'];
+const SUTBONG_LIVING_API = 'https://biz.vnres.co/api/live/livingRoom';
+
+// iPhone Safari UA: embed Xôi Lạc trả thẳng .m3u8 đã ký thay vì .flv (token gắn với UA này)
+const IOS_SAFARI_UA =
+  'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
 
 function decodeEntities(raw: string): string {
   return raw
@@ -129,7 +138,8 @@ function makeStreamOption(
   url: string,
   referer: string | undefined,
   needsProxy: boolean,
-  cdn?: string
+  cdn?: string,
+  ua: string = DEFAULT_UA
 ): FootballStreamOption | null {
   const trimmed = url.trim();
   if (!isSafePublicHttpUrl(trimmed)) return null;
@@ -139,12 +149,66 @@ function makeStreamOption(
     id: `${prefix}_${idx}`,
     label,
     url: trimmed,
-    proxyUrl: buildProxyUrl(trimmed, referer, DEFAULT_UA),
+    proxyUrl: buildProxyUrl(trimmed, referer, ua),
     referer,
     needsProxy,
     isHls: true,
     cdn,
   };
+}
+
+/** Thử lần lượt từng entry (mirror) cho tới khi lấy được HTML hợp lệ. */
+async function fetchFromEntries(
+  entries: string[],
+  headers: Record<string, string>,
+  timeoutMs: number,
+  limitBytes: number
+): Promise<{ text: string; origin: string }> {
+  let lastErr: unknown = null;
+  for (const entry of entries) {
+    try {
+      const { response, finalUrl } = await safeFetchExternal(
+        entry,
+        { headers, signal: AbortSignal.timeout(timeoutMs) },
+        5
+      );
+      if (!response.ok) {
+        try {
+          await response.body?.cancel();
+        } catch {}
+        lastErr = new Error(`HTTP ${response.status}`);
+        continue;
+      }
+      const read = await readTextLimited(response, limitBytes);
+      if (!read.ok) {
+        lastErr = new Error(read.error);
+        continue;
+      }
+      return { text: read.text, origin: new URL(finalUrl || entry).origin };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Upstream unavailable');
+}
+
+/** Dò origin đang hoạt động (theo redirect) của danh sách entry; mặc định entry đầu tiên. */
+async function resolveEntryOrigin(entries: string[], timeoutMs: number): Promise<string> {
+  for (const entry of entries) {
+    try {
+      const { response, finalUrl } = await safeFetchExternal(
+        entry,
+        { headers: { 'User-Agent': DEFAULT_UA }, signal: AbortSignal.timeout(timeoutMs) },
+        5
+      );
+      const ok = response.ok;
+      try {
+        await response.body?.cancel();
+      } catch {}
+      if (ok) return new URL(finalUrl || entry).origin;
+    } catch {}
+  }
+  return new URL(entries[0]).origin;
 }
 
 function dedupeStreams(list: FootballStreamOption[]): FootballStreamOption[] {
@@ -699,19 +763,15 @@ async function resolveGaVangStreams(watchRef: string): Promise<FootballStreamOpt
 }
 
 // =========================================================================
-// 4. XÔI LẠC TV (https://xoilacz.ca -> active mirror -> list_stream -> .m3u8)
+// 4. XÔI LẠC TV (XOILAC_ENTRIES -> active mirror -> list_stream -> .m3u8)
 // =========================================================================
 async function fetchXoiLacMatches(): Promise<FootballMatch[]> {
-  const { response, finalUrl } = await safeFetchExternal(
-    XOILAC_ENTRY,
-    { headers: { 'User-Agent': DEFAULT_UA, Accept: 'text/html' }, signal: AbortSignal.timeout(7000) },
-    5
+  const { text: html, origin } = await fetchFromEntries(
+    XOILAC_ENTRIES,
+    { 'User-Agent': DEFAULT_UA, Accept: 'text/html' },
+    7000,
+    2 * 1024 * 1024
   );
-  if (!response.ok) throw new Error(`XoiLac HTTP ${response.status}`);
-  const read = await readTextLimited(response, 2 * 1024 * 1024);
-  if (!read.ok) throw new Error(read.error);
-  const html = read.text;
-  const origin = new URL(finalUrl || XOILAC_ENTRY).origin;
 
   const blockRegex = /<div[^>]+class="[^"]*grid-matches__item-match[^"]*"/g;
   const starts: number[] = [];
@@ -780,18 +840,37 @@ async function fetchXoiLacMatches(): Promise<FootballMatch[]> {
   return out;
 }
 
+/** Tách nhãn server từ watchHtml (hỗ trợ `title` đứng trước hoặc sau `data-link`). */
+function extractXoiLacServerLabels(watchHtml: string): string[] {
+  const labels: string[] = [];
+  const tagRegex = /<[a-z][^>]*\bdata-link="\d+"[^>]*>/gi;
+  let tm: RegExpExecArray | null;
+  while ((tm = tagRegex.exec(watchHtml)) !== null) {
+    const title = tm[0].match(/\btitle="([^"]*)"/i)?.[1] || '';
+    labels.push(decodeEntities(title));
+  }
+  return labels;
+}
+
+/** Bóc link luồng từ HTML embed: ưu tiên .m3u8 (đã ký sẵn cho iPhone Safari UA), rồi mới tới .flv. */
+function pickXoiLacEmbedStream(embedHtml: string): string {
+  const text = embedHtml.replace(/\\u0026/gi, '&').replace(/\\\//g, '/');
+  const candidates: string[] = [];
+  const varStream = text.match(/var\s+urlStream\s*=\s*["']([^"']+)["']/)?.[1];
+  if (varStream) candidates.push(varStream.trim());
+  const m3u8 = text.match(/https?:\/\/[^\s"'<>\\]+\.m3u8(?:\?[^\s"'<>\\]*)?/i)?.[0];
+  if (m3u8) candidates.push(m3u8.trim());
+  const flv = text.match(/https?:\/\/[^\s"'<>\\]+\.flv(?:\?[^\s"'<>\\]*)?/i)?.[0];
+  if (flv) candidates.push(flv.trim());
+
+  const safe = candidates.filter((u) => isSafePublicHttpUrl(u));
+  return safe.find((u) => /\.m3u8(\?|$)/i.test(u)) || safe.find((u) => /\.flv(\?|$)/i.test(u)) || '';
+}
+
 async function resolveXoiLacStreams(watchRef: string): Promise<FootballStreamOption[]> {
   let watchUrl = watchRef.trim();
   if (!/^https?:\/\//i.test(watchUrl)) {
-    const { response: entryRes, finalUrl } = await safeFetchExternal(
-      XOILAC_ENTRY,
-      { headers: { 'User-Agent': DEFAULT_UA }, signal: AbortSignal.timeout(6000) },
-      5
-    );
-    try {
-      await entryRes.body?.cancel();
-    } catch {}
-    const origin = new URL(finalUrl || XOILAC_ENTRY).origin;
+    const origin = await resolveEntryOrigin(XOILAC_ENTRIES, 6000);
     watchUrl = `${origin}/${watchUrl.replace(/^\/+/, '')}`;
   }
   if (!isSafePublicHttpUrl(watchUrl)) return [];
@@ -801,28 +880,40 @@ async function resolveXoiLacStreams(watchRef: string): Promise<FootballStreamOpt
     return [];
   }
 
-  const { response, finalUrl } = await safeFetchExternal(
-    watchUrl,
-    { headers: { 'User-Agent': DEFAULT_UA, Accept: 'text/html' }, signal: AbortSignal.timeout(7000) },
-    5
-  );
-  if (!response.ok) return [];
-  const read = await readTextLimited(response, 1.5 * 1024 * 1024);
-  if (!read.ok) return [];
-  const watchHtml = read.text;
-  const activeOrigin = new URL(finalUrl || watchUrl).origin;
+  // Ưu tiên giao diện iPhone Safari (khớp UA ký token), dự phòng UA desktop nếu chưa thấy list_stream
+  let watchHtml = '';
+  let activeOrigin = '';
+  let listRaw = '';
+  for (const ua of [IOS_SAFARI_UA, DEFAULT_UA]) {
+    try {
+      const { response, finalUrl } = await safeFetchExternal(
+        watchUrl,
+        { headers: { 'User-Agent': ua, Accept: 'text/html' }, signal: AbortSignal.timeout(7000) },
+        5
+      );
+      if (!response.ok) {
+        try {
+          await response.body?.cancel();
+        } catch {}
+        continue;
+      }
+      const read = await readTextLimited(response, 1.5 * 1024 * 1024);
+      if (!read.ok) continue;
+      const found = read.text.match(/var\s+list_stream\s*=\s*(\[[\s\S]*?\]);/)?.[1];
+      if (!found) continue;
+      watchHtml = read.text;
+      activeOrigin = new URL(finalUrl || watchUrl).origin;
+      listRaw = found;
+      break;
+    } catch {}
+  }
+  if (!listRaw || !activeOrigin) return [];
 
-  const listMatch = watchHtml.match(/var\s+list_stream\s*=\s*(\[[\s\S]*?\]);/);
-  if (!listMatch?.[1]) return [];
-
-  const serverLabels = Array.from(
-    watchHtml.matchAll(/title="([^"]+)"\s+data-link="\d+"/g),
-    (m) => decodeEntities(m[1])
-  );
+  const serverLabels = extractXoiLacServerLabels(watchHtml);
 
   let embedUrls: string[] = [];
   try {
-    const parsed = JSON.parse(listMatch[1]);
+    const parsed = JSON.parse(listRaw);
     const flat: unknown[] = Array.isArray(parsed) ? parsed.flat(3) : [];
     embedUrls = Array.from(
       new Set(flat.filter((u): u is string => typeof u === 'string' && isSafePublicHttpUrl(u)))
@@ -837,60 +928,444 @@ async function resolveXoiLacStreams(watchRef: string): Promise<FootballStreamOpt
       const { response: er } = await safeFetchExternal(
         embUrl,
         {
-          headers: { 'User-Agent': DEFAULT_UA, Referer: `${activeOrigin}/` },
+          headers: { 'User-Agent': IOS_SAFARI_UA, Referer: `${activeOrigin}/`, Accept: 'text/html' },
           signal: AbortSignal.timeout(5500),
         },
         3
       );
-      if (!er.ok) return null;
+      if (!er.ok) {
+        try {
+          await er.body?.cancel();
+        } catch {}
+        return null;
+      }
       const erRead = await readTextLimited(er, 512 * 1024);
       if (!erRead.ok) return null;
 
-      const rawStream = (
-        erRead.text.match(/var\s+urlStream\s*=\s*["']([^"']+)["']/)?.[1] ||
-        erRead.text.match(/https?:\/\/[^\s"'<>\\]+\.(?:m3u8|flv)(?:\?[^\s"'<>\\]*)?/i)?.[0] ||
-        ''
-      ).replace(/\\\//g, '/');
-
-      if (!rawStream || !isSafePublicHttpUrl(rawStream)) return null;
+      const rawStream = pickXoiLacEmbedStream(erRead.text);
+      if (!rawStream) return null;
       const embOrigin = new URL(embUrl).origin;
+      const streamRef = `${embOrigin}/`;
 
-      // Chuyển .flv sang .m3u8 cùng CDN (tương thích 100% Safari / Apple CarPlay / hls.js!)
-      const hlsCandidate = /\.flv(\?|$)/i.test(rawStream)
-        ? rawStream.replace(/\.flv(\?|$)/i, '.m3u8$1')
-        : rawStream;
-      if (!/\.m3u8(\?|$)/i.test(hlsCandidate)) return null;
-
-      // Kiểm chứng nhanh .m3u8 đích có thực sự tồn tại khi vừa đổi từ .flv
-      if (hlsCandidate !== rawStream) {
-        try {
-          const { response: checkRes } = await safeFetchExternal(
-            hlsCandidate,
-            {
-              headers: { 'User-Agent': DEFAULT_UA, Referer: `${embOrigin}/`, Origin: embOrigin },
-              signal: AbortSignal.timeout(3500),
-            },
-            2
-          );
-          const ok = checkRes.ok;
-          const acao = checkRes.headers.get('access-control-allow-origin') || '';
-          try {
-            await checkRes.body?.cancel();
-          } catch {}
-          if (!ok) return null;
-          return makeStreamOption(i + 1, 'xl', `${label} (HLS)`, hlsCandidate, `${embOrigin}/`, acao !== '*', 'Xôi Lạc');
-        } catch {
-          return null;
-        }
+      // iPhone Safari UA: cả Server 1 lẫn Server 2 trả thẳng .m3u8 đã ký -> đi qua Proxy Referer (CDN chặn Referer ACL)
+      if (/\.m3u8(\?|$)/i.test(rawStream)) {
+        return makeStreamOption(i + 1, 'xl', `${label} (HLS)`, rawStream, streamRef, true, 'Xôi Lạc', IOS_SAFARI_UA);
       }
 
-      return makeStreamOption(i + 1, 'xl', `${label} (HLS)`, hlsCandidate, `${embOrigin}/`, false, 'Xôi Lạc');
+      // Fallback: server vẫn trả .flv -> đổi sang .m3u8 cùng CDN và xác thực HTTP 200
+      const hlsCandidate = rawStream.replace(/\.flv(\?|$)/i, '.m3u8$1');
+      if (!/\.m3u8(\?|$)/i.test(hlsCandidate)) return null;
+      try {
+        const { response: checkRes } = await safeFetchExternal(
+          hlsCandidate,
+          {
+            headers: { 'User-Agent': IOS_SAFARI_UA, Referer: streamRef, Origin: embOrigin },
+            signal: AbortSignal.timeout(3500),
+          },
+          2
+        );
+        const ok = checkRes.ok;
+        try {
+          await checkRes.body?.cancel();
+        } catch {}
+        if (!ok) return null;
+        return makeStreamOption(i + 1, 'xl', `${label} (HLS)`, hlsCandidate, streamRef, true, 'Xôi Lạc', IOS_SAFARI_UA);
+      } catch {
+        return null;
+      }
     })
   );
 
   const out: FootballStreamOption[] = [];
   for (const s of settled) {
     if (s.status === 'fulfilled' && s.value) out.push(s.value);
+  }
+  return dedupeStreams(out);
+}
+
+// =========================================================================
+// 5. SÚT BÓNG TV (SUTBONG_ENTRIES + biz.vnres.co livingRoom -> pull.niues.live .m3u8)
+// =========================================================================
+const SUTBONG_WINDOW_BEFORE_SEC = 10 * 60; // mở luồng sớm 10 phút trước giờ bóng lăn
+const SUTBONG_WINDOW_AFTER_SEC = 3.5 * 3600; // tối đa 3.5 tiếng sau giờ bóng lăn
+
+function normalizeSutBongStreamUrl(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .replace(/\\\//g, '/')
+    .replace(/^https:\/\/pull\d+\.scstream\.net\//i, 'https://pull.niues.live/')
+    .replace(/\.flv(?=([?#]|$))/i, '.m3u8');
+}
+
+function isWithinSutBongWindow(kickoffTs: number, nowSec: number): boolean {
+  if (!Number.isFinite(kickoffTs) || kickoffTs <= 0) return false;
+  return kickoffTs >= nowSec - SUTBONG_WINDOW_AFTER_SEC && kickoffTs <= nowSec + SUTBONG_WINDOW_BEFORE_SEC;
+}
+
+async function fetchSutBongLivingRooms(): Promise<Map<string, string>> {
+  const rooms = new Map<string, string>();
+  const { response } = await safeFetchExternal(
+    SUTBONG_LIVING_API,
+    {
+      headers: { 'User-Agent': DEFAULT_UA, Referer: 'https://sutbongtv.tv/', Accept: 'application/json' },
+      signal: AbortSignal.timeout(5000),
+    },
+    3
+  );
+  if (!response.ok) {
+    try {
+      await response.body?.cancel();
+    } catch {}
+    return rooms;
+  }
+  const read = await readTextLimited(response, 1024 * 1024);
+  if (!read.ok) return rooms;
+  let root: any;
+  try {
+    root = JSON.parse(read.text);
+  } catch {
+    return rooms;
+  }
+  const list: any[] = Array.isArray(root) ? root : Array.isArray(root?.data) ? root.data : [];
+  for (const item of list) {
+    const uid = String(item?.id ?? item?.uid ?? item?.roomId ?? '').trim();
+    const rawStream = typeof item?.stream === 'string' ? item.stream : '';
+    if (!/^\d+$/.test(uid) || !rawStream) continue;
+    const url = normalizeSutBongStreamUrl(rawStream);
+    if (!isSafePublicHttpUrl(url) || !/\.m3u8(\?|#|$)/i.test(url)) continue;
+    if (!rooms.has(uid)) rooms.set(uid, url);
+  }
+  return rooms;
+}
+
+/** '18:00 12/12' (giờ VN, UTC+7) -> { label: '18:00 • 12/12', ts: epochSec } (xử lý giao năm 12 <-> 1). */
+function parseVnDayMonthToEpoch(raw: string): { label: string; ts: number } {
+  const m = String(raw || '').match(/(\d{1,2}):(\d{2})\s+(\d{1,2})\/(\d{1,2})/);
+  if (!m) return { label: decodeEntities(String(raw || '')), ts: 0 };
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  const dd = Number(m[3]);
+  const mo = Number(m[4]);
+  const label = `${String(hh).padStart(2, '0')}:${m[2]} • ${String(dd).padStart(2, '0')}/${String(mo).padStart(2, '0')}`;
+  if (hh > 23 || mm > 59 || dd < 1 || dd > 31 || mo < 1 || mo > 12) return { label, ts: 0 };
+
+  const vnNow = new Date(Date.now() + 7 * 3600 * 1000);
+  let year = vnNow.getUTCFullYear();
+  const curMonth = vnNow.getUTCMonth() + 1;
+  if (curMonth === 12 && mo === 1) year += 1;
+  else if (curMonth === 1 && mo === 12) year -= 1;
+
+  const ts = Math.floor(Date.UTC(year, mo - 1, dd, hh, mm) / 1000) - 7 * 3600;
+  return { label, ts };
+}
+
+interface SutBongBlv {
+  uid: string;
+  name: string;
+  roomId?: string;
+}
+
+/** Tách cặp (uid, tên) BLV trong các khối `blv-item-scl` (chỉ lấy link đúng pathname nếu truyền vào). */
+function parseSutBongBlvs(html: string, onlyPath?: string): SutBongBlv[] {
+  const out: SutBongBlv[] = [];
+  const seen = new Set<string>();
+  const parts = html.split(/blv-item-scl/).slice(1);
+  for (const part of parts) {
+    const seg = part.slice(0, 1500);
+    const hrefMatch = seg.match(/href="([^"]*[?&]blv=(\d+)[^"]*)"/);
+    if (!hrefMatch) continue;
+    const uid = hrefMatch[2];
+    if (onlyPath) {
+      try {
+        if (new URL(decodeEntities(hrefMatch[1]), 'https://sutbongtv.tv/').pathname !== onlyPath) continue;
+      } catch {
+        continue;
+      }
+    }
+    if (seen.has(uid)) continue;
+    seen.add(uid);
+    const name =
+      decodeEntities(seg.match(/<span[^>]*>([\s\S]*?)<\/span>/)?.[1] || '') ||
+      decodeEntities(seg.match(/\balt="([^"]*)"/)?.[1] || '');
+    out.push({ uid, name });
+  }
+  return out;
+}
+
+function buildSutBongStreamsFromRooms(
+  blvs: SutBongBlv[],
+  rooms: Map<string, string>,
+  referer: string
+): FootballStreamOption[] {
+  const out: FootballStreamOption[] = [];
+  let idx = 0;
+  for (let i = 0; i < blvs.length; i++) {
+    const url = rooms.get(blvs[i].uid) || (blvs[i].roomId ? rooms.get(blvs[i].roomId as string) : undefined);
+    if (!url) continue;
+    const label = `${formatBlvLabel(blvs[i].name, `BLV ${i + 1}`)} (HLS)`;
+    // pull.niues.live & pull.niur.live: Direct CORS 200 OK cho cả .m3u8 lẫn .ts -> không cần Proxy
+    const opt = makeStreamOption(++idx, 'sb', label, url, referer, false, 'Sút Bóng');
+    if (opt) out.push(opt);
+  }
+  return dedupeStreams(out);
+}
+
+async function fetchSutBongMatches(): Promise<FootballMatch[]> {
+  const [homeRes, roomsRes] = await Promise.allSettled([
+    fetchFromEntries(SUTBONG_ENTRIES, { 'User-Agent': DEFAULT_UA, Accept: 'text/html' }, 7000, 2.5 * 1024 * 1024),
+    fetchSutBongLivingRooms(),
+  ]);
+  if (homeRes.status !== 'fulfilled') {
+    throw homeRes.reason instanceof Error ? homeRes.reason : new Error('SutBong unavailable');
+  }
+  const { text: html, origin } = homeRes.value;
+  const rooms = roomsRes.status === 'fulfilled' ? roomsRes.value : new Map<string, string>();
+  const referer = `${origin}/`;
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  // KHÔNG dùng \bmatch-item\b (dính cả match-item-inner)
+  const itemRegex = /<div\s+class="match-item\s/g;
+  const starts: number[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = itemRegex.exec(html)) !== null) {
+    starts.push(m.index);
+  }
+
+  const seen = new Set<string>();
+  const out: FootballMatch[] = [];
+
+  for (let i = 0; i < starts.length; i++) {
+    const start = starts[i];
+    const end = i + 1 < starts.length ? Math.min(starts[i + 1], start + 24000) : Math.min(html.length, start + 24000);
+    const block = html.slice(start, end);
+    const openEnd = block.indexOf('>');
+    const openTag = openEnd > 0 ? block.slice(0, openEnd + 1) : block.slice(0, 800);
+
+    if ((openTag.match(/\bsport-id="(\d+)"/)?.[1] || '1') !== '1') continue; // Chỉ bóng đá
+
+    const hrefRaw = block.match(/href="((?:https?:\/\/[^"]+)?\/truc-tiep\/[^"]+)"/)?.[1]?.trim();
+    if (!hrefRaw) continue;
+    let path = '';
+    try {
+      path = new URL(decodeEntities(hrefRaw), referer).pathname;
+    } catch {
+      continue;
+    }
+    if (!path.startsWith('/truc-tiep/') || seen.has(path)) continue;
+    seen.add(path);
+
+    const isLive = /\bis-live="1"/.test(openTag);
+    const isHot = /\bhot-match\b/.test(openTag);
+
+    const homeTeam = decodeEntities(block.match(/name-home[\s\S]*?<span[^>]*>([\s\S]*?)<\/span>/)?.[1] || '');
+    const awayTeam = decodeEntities(block.match(/name-away[\s\S]*?<span[^>]*>([\s\S]*?)<\/span>/)?.[1] || '');
+    if (!homeTeam || !awayTeam) continue;
+
+    const homeLogo = cleanLogoUrl(block.match(/logo-home[\s\S]*?<img[^>]*?\ssrc="([^"]+)"/)?.[1] || '');
+    const awayLogo = cleanLogoUrl(block.match(/logo-away[\s\S]*?<img[^>]*?\ssrc="([^"]+)"/)?.[1] || '');
+    const league = decodeEntities(block.match(/match-item__comp[^>]*>([\s\S]*?)<\/div>/)?.[1] || '') || 'Bóng đá';
+    const kickoffRaw = decodeEntities(
+      block.match(/match-item__time[^>]*>[\s\S]*?<span[^>]*>([\s\S]*?)<\/span>/)?.[1] || ''
+    );
+    const { label: kickoffTime, ts: kickoffTs } = parseVnDayMonthToEpoch(kickoffRaw);
+
+    let homeScore: number | null = null;
+    let awayScore: number | null = null;
+    let matchMinute = '';
+    if (isLive) {
+      const hs = block.match(/class="home-score[^"]*"[^>]*>\s*(\d+)\s*</)?.[1];
+      const as = block.match(/class="away-score[^"]*"[^>]*>\s*(\d+)\s*</)?.[1];
+      homeScore = hs !== undefined ? Number(hs) : null;
+      awayScore = as !== undefined ? Number(as) : null;
+      const statusText = decodeEntities(openTag.match(/\bdata-status-text="([^"]*)"/)?.[1] || '');
+      const timeText = decodeEntities(block.match(/class="time-text"[^>]*>([\s\S]*?)<\/span>/)?.[1] || '');
+      matchMinute =
+        [statusText, timeText && timeText !== statusText ? timeText : ''].filter(Boolean).join(' ') || 'Đang đấu';
+    }
+
+    const blvs = parseSutBongBlvs(block);
+    const blvNames = Array.from(new Set(blvs.map((b, j) => formatBlvLabel(b.name, `BLV ${j + 1}`))));
+
+    // CHỐNG NHẦM TRẬN: BLV có thể đang phát trận khác -> chỉ gán luồng khi trận nằm trong cửa sổ thi đấu
+    const eligible = isLive || isWithinSutBongWindow(kickoffTs, nowSec);
+    const streams = eligible ? buildSutBongStreamsFromRooms(blvs, rooms, referer) : [];
+
+    out.push({
+      id: `sutbong:${path}`,
+      source: 'sutbong',
+      sourceLabel: 'Sút Bóng',
+      watchId: `${origin}${path}`,
+      homeTeam,
+      awayTeam,
+      homeLogo,
+      awayLogo,
+      homeScore,
+      awayScore,
+      league,
+      kickoffTime,
+      kickoffTs,
+      matchMinute,
+      isLive,
+      isHot,
+      blvNames,
+      streamCount: Math.max(streams.length, blvs.length),
+      streams: streams.length > 0 ? streams : undefined,
+    });
+  }
+  return out;
+}
+
+function pickSutBongResolvedUrl(root: any): string {
+  const candidates: unknown[] = [
+    root?.stream,
+    root?.data?.stream,
+    root?.data?.stream?.hdM3u8,
+    root?.data?.stream?.sdM3u8,
+    root?.data?.data?.stream?.hdM3u8,
+    root?.data?.data?.stream?.sdM3u8,
+    root?.stream?.hdM3u8,
+    root?.stream?.sdM3u8,
+  ];
+  for (const c of candidates) {
+    if (typeof c !== 'string' || !c.trim()) continue;
+    const url = normalizeSutBongStreamUrl(c);
+    if (isSafePublicHttpUrl(url) && /\.m3u8(\?|#|$)/i.test(url)) return url;
+  }
+  return '';
+}
+
+async function resolveSutBongStreams(watchRef: string): Promise<FootballStreamOption[]> {
+  let watchUrl = watchRef.trim();
+  if (!/^https?:\/\//i.test(watchUrl)) {
+    const origin = await resolveEntryOrigin(SUTBONG_ENTRIES, 6000);
+    watchUrl = `${origin}/${watchUrl.replace(/^\/+/, '')}`;
+  }
+  if (!isSafePublicHttpUrl(watchUrl)) return [];
+  let watchPath = '';
+  try {
+    watchPath = new URL(watchUrl).pathname;
+  } catch {
+    return [];
+  }
+  if (!watchPath.startsWith('/truc-tiep/')) return [];
+
+  const [pageRes, roomsRes] = await Promise.allSettled([
+    (async () => {
+      const { response, finalUrl } = await safeFetchExternal(
+        watchUrl,
+        { headers: { 'User-Agent': DEFAULT_UA, Accept: 'text/html' }, signal: AbortSignal.timeout(7000) },
+        5
+      );
+      if (!response.ok) {
+        try {
+          await response.body?.cancel();
+        } catch {}
+        throw new Error(`SutBong HTTP ${response.status}`);
+      }
+      const read = await readTextLimited(response, 2 * 1024 * 1024);
+      if (!read.ok) throw new Error(read.error);
+      return { html: read.text, finalUrl: finalUrl || watchUrl };
+    })(),
+    fetchSutBongLivingRooms(),
+  ]);
+  if (pageRes.status !== 'fulfilled') return [];
+  const watchHtml = pageRes.value.html;
+  const activeOrigin = new URL(pageRes.value.finalUrl).origin;
+  const activePath = new URL(pageRes.value.finalUrl).pathname || watchPath;
+  const rooms = roomsRes.status === 'fulfilled' ? roomsRes.value : new Map<string, string>();
+  const referer = `${activeOrigin}/`;
+
+  // window.streamData = ({...}); hoặc window.streamData = {...};
+  let streamData: any = null;
+  const sdRaw = watchHtml.match(/window\.streamData\s*=\s*\(?\s*(\{[\s\S]*?\})\s*\)?\s*;/)?.[1];
+  if (sdRaw) {
+    try {
+      streamData = JSON.parse(sdRaw);
+    } catch {}
+  }
+
+  const anchors: SutBongBlv[] = [];
+  const pushAnchor = (uid: string, name: string, roomId?: string) => {
+    if (!/^\d+$/.test(uid) || anchors.some((a) => a.uid === uid)) return;
+    anchors.push({ uid, name, roomId: roomId && /^\d+$/.test(roomId) ? roomId : undefined });
+  };
+  if (Array.isArray(streamData?.anchors)) {
+    for (const a of streamData.anchors) {
+      pushAnchor(
+        String(a?.uid ?? a?.roomID ?? '').trim(),
+        String(a?.nickName || '').trim(),
+        String(a?.roomID ?? '').trim()
+      );
+    }
+  }
+  if (anchors.length === 0) {
+    const uidS = watchHtml.match(/\buid_s\s*=\s*['"]?(\d+)['"]?/)?.[1];
+    if (uidS) pushAnchor(uidS, '');
+    // Chỉ lấy ?blv= trỏ đúng trận hiện tại (trang xem còn liệt kê BLV của trận khác)
+    for (const b of parseSutBongBlvs(watchHtml, activePath)) pushAnchor(b.uid, b.name);
+  } else {
+    // Bổ sung tên BLV còn trống từ khối blv-item-scl của đúng trận
+    const named = parseSutBongBlvs(watchHtml, activePath);
+    for (const a of anchors) {
+      if (!a.name) a.name = named.find((b) => b.uid === a.uid)?.name || '';
+    }
+  }
+
+  const postId = watchHtml.match(/var\s+postId\s*=\s*['"]?(\d+)/)?.[1] || '';
+  const matchTime =
+    Number(streamData?.matchTime || 0) || Number(watchHtml.match(/var\s+match_time\s*=\s*['"]?(\d+)/)?.[1] || 0);
+  const isFinished = streamData?.isFinished === true || String(streamData?.isFinished || '') === '1';
+  const statusRaw = String(streamData?.status ?? '').trim().toLowerCase();
+  const statusNum = Number(statusRaw);
+  const isLive = statusRaw === 'live' || (Number.isFinite(statusNum) && statusNum >= 1 && statusNum <= 7);
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  // CHỐNG NHẦM TRẬN: chỉ mở luồng khi đang trong cửa sổ thi đấu và trận chưa kết thúc
+  if (isFinished || !(isLive || isWithinSutBongWindow(matchTime, nowSec))) return [];
+
+  const fromRooms = buildSutBongStreamsFromRooms(anchors, rooms, referer);
+  if (fromRooms.length > 0) return fromRooms;
+  if (!postId || anchors.length === 0) return [];
+
+  // Dự phòng: resolver chính chủ /wp-json/soco/v1/stream/resolve (tối đa 3 BLV đầu)
+  const top = anchors.slice(0, 3);
+  const settled = await Promise.allSettled(
+    top.map(async (a) => {
+      const apiUrl = `${activeOrigin}/wp-json/soco/v1/stream/resolve?post_id=${encodeURIComponent(postId)}&blv=${encodeURIComponent(a.uid)}`;
+      const { response } = await safeFetchExternal(
+        apiUrl,
+        {
+          headers: { 'User-Agent': DEFAULT_UA, Referer: pageRes.value.finalUrl, Accept: 'application/json' },
+          signal: AbortSignal.timeout(4500),
+        },
+        2
+      );
+      if (!response.ok) {
+        try {
+          await response.body?.cancel();
+        } catch {}
+        return null;
+      }
+      const read = await readTextLimited(response, 256 * 1024);
+      if (!read.ok) return null;
+      const root = JSON.parse(read.text);
+      const url = pickSutBongResolvedUrl(root);
+      if (!url) return null;
+      // Resolver có thể trả luồng của BLV khác -> gắn nhãn theo BLV thực tế được trả về
+      const returnedUid = String(root?.blv ?? root?.data?.id ?? '').trim();
+      const owner = anchors.find((x) => x.uid === returnedUid) || a;
+      return { url, owner };
+    })
+  );
+
+  const out: FootballStreamOption[] = [];
+  let idx = 0;
+  for (const s of settled) {
+    if (s.status !== 'fulfilled' || !s.value) continue;
+    const ownerIdx = anchors.indexOf(s.value.owner);
+    const label = `${formatBlvLabel(s.value.owner.name, `BLV ${ownerIdx + 1}`)} (HLS)`;
+    const opt = makeStreamOption(++idx, 'sb', label, s.value.url, referer, false, 'Sút Bóng');
+    if (opt) out.push(opt);
   }
   return dedupeStreams(out);
 }
@@ -934,17 +1409,16 @@ export async function onRequestGet(context: any) {
   const reqUrl = new URL(request.url);
   const action = (reqUrl.searchParams.get('action') || 'matches').trim().toLowerCase();
 
-  // 1. ACTION = MATCHES (Danh sách trận đấu trực tiếp & sắp đá từ 4 nguồn BLV Việt)
+  // 1. ACTION = MATCHES (Danh sách trận đấu trực tiếp & sắp đá từ 5 nguồn BLV Việt)
   if (action === 'matches') {
     const rawSource = (reqUrl.searchParams.get('source') || 'all').trim().toLowerCase();
-    const source: 'all' | FootballSourceId =
-      rawSource === 'cola' || rawSource === 'xoiche' || rawSource === 'gavang' || rawSource === 'xoilac'
-        ? rawSource
-        : 'all';
+    const source: 'all' | FootballSourceId = (FOOTBALL_SOURCE_IDS as string[]).includes(rawSource)
+      ? (rawSource as FootballSourceId)
+      : 'all';
     const forceRefresh = reqUrl.searchParams.get('refresh') === '1';
 
     const cache = (caches as any).default;
-    const cacheKey = new Request(`https://carhub-football.internal/v1/matches?source=${source}`);
+    const cacheKey = new Request(`https://carhub-football.internal/v2/matches?source=${source}`);
 
     if (cache && !forceRefresh) {
       try {
@@ -963,13 +1437,14 @@ export async function onRequestGet(context: any) {
     }
 
     const targets: FootballSourceId[] =
-      source === 'all' ? ['cola', 'xoiche', 'gavang', 'xoilac'] : [source];
+      source === 'all' ? ['cola', 'xoiche', 'gavang', 'xoilac', 'sutbong'] : [source];
 
     const runners: Record<FootballSourceId, () => Promise<FootballMatch[]>> = {
       cola: fetchColaMatches,
       xoiche: fetchXoiCheMatches,
       gavang: fetchGaVangMatches,
       xoilac: fetchXoiLacMatches,
+      sutbong: fetchSutBongMatches,
     };
 
     const settled = await Promise.allSettled(targets.map((s) => runners[s]()));
@@ -1037,7 +1512,7 @@ export async function onRequestGet(context: any) {
   if (action === 'streams') {
     const source = (reqUrl.searchParams.get('source') || '').trim().toLowerCase() as FootballSourceId;
     const watchId = (reqUrl.searchParams.get('id') || '').trim();
-    if (!watchId || !['cola', 'xoiche', 'gavang', 'xoilac'].includes(source)) {
+    if (!watchId || !FOOTBALL_SOURCE_IDS.includes(source)) {
       return new Response(
         JSON.stringify({ success: false, error: 'Thiếu thông tin nguồn hoặc mã trận đấu.', streams: [] }),
         { status: 400, headers: JSON_HEADERS }
@@ -1050,6 +1525,7 @@ export async function onRequestGet(context: any) {
       else if (source === 'xoiche') streams = await resolveXoiCheStreams(watchId);
       else if (source === 'gavang') streams = await resolveGaVangStreams(watchId);
       else if (source === 'xoilac') streams = await resolveXoiLacStreams(watchId);
+      else if (source === 'sutbong') streams = await resolveSutBongStreams(watchId);
 
       if (streams.length === 0) {
         return new Response(

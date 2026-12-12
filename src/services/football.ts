@@ -10,11 +10,12 @@ export const FOOTBALL_SOURCES: Array<{
   label: string;
   shortLabel: string;
 }> = [
-  { id: 'all', label: 'Tất cả 4 nguồn', shortLabel: 'Tất cả' },
+  { id: 'all', label: 'Tất cả 5 nguồn', shortLabel: 'Tất cả' },
   { id: 'cola', label: 'Cola TV', shortLabel: 'Cola TV' },
   { id: 'xoiche', label: 'Xôi Chè', shortLabel: 'Xôi Chè' },
   { id: 'gavang', label: 'Gà Vàng', shortLabel: 'Gà Vàng' },
   { id: 'xoilac', label: 'Xôi Lạc', shortLabel: 'Xôi Lạc' },
+  { id: 'sutbong', label: 'Sút Bóng', shortLabel: 'Sút Bóng' },
 ];
 
 const memoryCache = new Map<string, { ts: number; data: FootballMatchesResponse }>();
@@ -136,6 +137,11 @@ export function getFootballSourceBadge(source: FootballSourceId, isLight: boolea
     return isLight
       ? 'bg-amber-50 border-amber-300 text-amber-800'
       : 'bg-amber-500/20 border-amber-400/40 text-amber-200';
+  }
+  if (source === 'sutbong') {
+    return isLight
+      ? 'bg-orange-50 border-orange-300 text-orange-800'
+      : 'bg-orange-500/20 border-orange-400/40 text-orange-200';
   }
   return isLight
     ? 'bg-sky-50 border-sky-300 text-sky-800'

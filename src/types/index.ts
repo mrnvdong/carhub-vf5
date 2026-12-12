@@ -151,7 +151,7 @@ export interface TvPingResult {
   reason?: string;
 }
 
-export type FootballSourceId = 'cola' | 'xoiche' | 'gavang' | 'xoilac';
+export type FootballSourceId = 'cola' | 'xoiche' | 'gavang' | 'xoilac' | 'sutbong';
 
 export interface FootballStreamOption {
   id: string;
