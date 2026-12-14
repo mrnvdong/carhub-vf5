@@ -31,6 +31,7 @@ export interface SourceEntry {
   checkedAt: number;
   altUrls?: string[];
   lastError?: string;
+  consecutiveFailures?: number;
 }
 
 export interface DomainChangeEvent {
@@ -66,6 +67,8 @@ const MEMORY_CACHE_TTL_MS = 60_000;
 const HEARTBEAT_KV_WRITE_MS = 6 * 3600 * 1000;
 const SELF_HEAL_COOLDOWN_MS = 5 * 60 * 1000;
 const MAX_SUBREQUESTS_BUDGET = 40;
+const TRANSIENT_RETRY_DELAY_MS = 250;
+const DEGRADE_STRIKE_THRESHOLD = 2;
 const PROBE_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
@@ -614,6 +617,9 @@ export function mergeRegistryWithDefaults(raw: unknown): SourceRegistryDoc {
           ? saved.altUrls.filter((u: unknown) => typeof u === 'string' && isSafePublicHttpUrl(u)).slice(0, 8)
           : [],
         ...(typeof saved.lastError === 'string' ? { lastError: saved.lastError } : {}),
+        ...(typeof saved.consecutiveFailures === 'number' && saved.consecutiveFailures > 0
+          ? { consecutiveFailures: Math.floor(saved.consecutiveFailures) }
+          : {}),
       };
     }
   }
@@ -706,7 +712,33 @@ async function readResponseHead(
   }
 }
 
+function isTransientEdgeFailure(outcome: ProbeOutcome): boolean {
+  if (outcome.ok) return false;
+  const st = outcome.status || 0;
+  if (st === 429 || st === 502 || st === 503 || st === 504 || st === 520 || st === 521 || st === 522 || st === 523 || st === 524 || st === 525 || st === 526 || st === 530) {
+    return true;
+  }
+  const err = (outcome.error || '').toLowerCase();
+  return err === 'timeout' || err === 'network_error' || err === 'stream_read_error';
+}
+
 async function probeSourceCandidate(
+  spec: SourceCandidateSpec,
+  candidateBase: string,
+  budget: ProbeBudget,
+  timeoutMs = 4500,
+  retryTransient = false
+): Promise<ProbeOutcome> {
+  const first = await probeSourceCandidateOnce(spec, candidateBase, budget, timeoutMs);
+  if (first.ok || !retryTransient || !isTransientEdgeFailure(first) || budget.used >= budget.limit) {
+    return first;
+  }
+  await new Promise((r) => setTimeout(r, TRANSIENT_RETRY_DELAY_MS));
+  const second = await probeSourceCandidateOnce(spec, candidateBase, budget, timeoutMs);
+  return second.ok ? second : first;
+}
+
+async function probeSourceCandidateOnce(
   spec: SourceCandidateSpec,
   candidateBase: string,
   budget: ProbeBudget,
@@ -933,11 +965,11 @@ export async function runDomainScan(
   const degraded: ManagedSourceId[] = [];
   let structuralDiff = false;
 
-  // Phase 1: Check all primary endpoints in parallel (<=10 subrequests total)
+  // Phase 1: Check all primary endpoints in parallel (with 1 lightweight retry for transient 530/5xx edge blips)
   const primaryOutcomes = await Promise.all(
     targetSpecs.map(async (spec) => {
       const current = prev.sources[spec.id];
-      const res = await probeSourceCandidate(spec, current.url, budget, 4500);
+      const res = await probeSourceCandidate(spec, current.url, budget, 4500, true);
       return { spec, current, res };
     })
   );
@@ -950,14 +982,13 @@ export async function runDomainScan(
       for (let i = 0; i < candidates.length && budget.used < budget.limit; i += 2) {
         const batch = candidates.slice(i, i + 2);
         const results = await Promise.all(
-          batch.map((c) => probeSourceCandidate(spec, c, budget, 4000))
+          batch.map((c) => probeSourceCandidate(spec, c, budget, 4000, false))
         );
         const hit = results.find((r) => r.ok);
         if (hit) {
           best = hit;
           break;
         }
-        best = results[results.length - 1] || best;
       }
     }
 
@@ -980,8 +1011,10 @@ export async function runDomainScan(
         changed.push(ev);
         structuralDiff = true;
       }
-      if (!current.healthy) {
-        recovered.push(spec.id);
+      if (!current.healthy || (current.consecutiveFailures || 0) > 0) {
+        if (!current.healthy) {
+          recovered.push(spec.id);
+        }
         structuralDiff = true;
       }
       if (!sameStringArray(mergedAlts, current.altUrls || [])) {
@@ -1002,18 +1035,42 @@ export async function runDomainScan(
         altUrls: mergedAlts,
       };
     } else {
-      if (current.healthy) {
-        degraded.push(spec.id);
+      const nextFailures = (current.consecutiveFailures || 0) + 1;
+      const transientGrace =
+        current.healthy &&
+        isTransientEdgeFailure(best) &&
+        nextFailures < DEGRADE_STRIKE_THRESHOLD;
+
+      if (transientGrace) {
+        // First transient Cloudflare POP blip (e.g. HTTP 530 / 502 / timeout): keep source healthy
+        // until a second consecutive scan confirms real downtime; persist strike count in KV.
         structuralDiff = true;
+        nextSources[spec.id] = {
+          ...current,
+          healthy: true,
+          status: best.status || current.status || 200,
+          latencyMs: best.latencyMs || current.latencyMs,
+          checkedAt: now,
+          lastError: best.error || 'transient_error',
+          consecutiveFailures: nextFailures,
+        };
+      } else {
+        if (current.healthy) {
+          degraded.push(spec.id);
+          structuralDiff = true;
+        } else if (nextFailures !== current.consecutiveFailures) {
+          structuralDiff = true;
+        }
+        nextSources[spec.id] = {
+          ...current,
+          healthy: false,
+          status: best.status || 0,
+          latencyMs: best.latencyMs,
+          checkedAt: now,
+          lastError: best.error || 'unreachable',
+          consecutiveFailures: nextFailures,
+        };
       }
-      nextSources[spec.id] = {
-        ...current,
-        healthy: false,
-        status: best.status || 0,
-        latencyMs: best.latencyMs,
-        checkedAt: now,
-        lastError: best.error || 'unreachable',
-      };
     }
   }
 

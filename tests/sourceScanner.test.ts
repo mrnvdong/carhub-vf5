@@ -179,3 +179,77 @@ test('withSourceSelfHeal recovers mid-request when active domain fails and heals
     globalThis.fetch = realFetch;
   }
 });
+
+test('retries transient HTTP 530 on primary and recovers immediately without degrading', async () => {
+  const initialDoc = buildDefaultRegistry();
+  const kv = makeMemoryKv({ [SOURCE_REGISTRY_KV_KEY]: JSON.stringify(initialDoc) });
+  const realFetch = globalThis.fetch;
+  let nguoncCalls = 0;
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.startsWith('https://phim.nguonc.com/api/films/')) {
+      nguoncCalls += 1;
+      if (nguoncCalls === 1) {
+        return new Response('error code: 530', { status: 530 });
+      }
+      return new Response(JSON.stringify({ status: 'success', items: [{ slug: 'ok' }] }), { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const res = await runDomainScan({ CARHUB_KV: kv }, { singleSource: 'nguonc' });
+    assert.equal(nguoncCalls, 2);
+    assert.equal(res.registry.sources.nguonc.healthy, true);
+    assert.equal(res.registry.sources.nguonc.url, 'https://phim.nguonc.com/api');
+    assert.equal(res.degraded.length, 0);
+    assert.equal(res.registry.sources.nguonc.consecutiveFailures, undefined);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('keeps source healthy on first transient 530 strike and degrades only on second consecutive failure', async () => {
+  const initialDoc = buildDefaultRegistry();
+  const kv = makeMemoryKv({ [SOURCE_REGISTRY_KV_KEY]: JSON.stringify(initialDoc) });
+  const realFetch = globalThis.fetch;
+  let failNguonc = true;
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.startsWith('https://phim.nguonc.com/api/films/')) {
+      if (failNguonc) {
+        return new Response('error code: 530', { status: 530 });
+      }
+      return new Response(JSON.stringify({ status: 'success', items: [{ slug: 'recovered' }] }), { status: 200 });
+    }
+    return new Response('error code: 530', { status: 530 });
+  }) as typeof fetch;
+
+  try {
+    const env = { CARHUB_KV: kv };
+
+    // Strike 1: transient 530 persists strike count but keeps source healthy (zero false red alert)
+    const strike1 = await runDomainScan(env, { singleSource: 'nguonc' });
+    assert.equal(strike1.registry.sources.nguonc.healthy, true);
+    assert.equal(strike1.registry.sources.nguonc.consecutiveFailures, 1);
+    assert.equal(strike1.degraded.length, 0);
+    assert.equal(strike1.kvWritten, true);
+
+    // Strike 2: second consecutive failure marks degraded and alerts
+    const strike2 = await runDomainScan(env, { singleSource: 'nguonc' });
+    assert.equal(strike2.registry.sources.nguonc.healthy, false);
+    assert.equal(strike2.registry.sources.nguonc.consecutiveFailures, 2);
+    assert.deepEqual(strike2.degraded, ['nguonc']);
+
+    // Recovery: clears consecutiveFailures and reports recovered
+    failNguonc = false;
+    const recovered = await runDomainScan(env, { singleSource: 'nguonc' });
+    assert.equal(recovered.registry.sources.nguonc.healthy, true);
+    assert.equal(recovered.registry.sources.nguonc.consecutiveFailures, undefined);
+    assert.deepEqual(recovered.recovered, ['nguonc']);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
