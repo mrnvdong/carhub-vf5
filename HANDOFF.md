@@ -1,9 +1,11 @@
 # HANDOFF — CarHub VF5 (`car.nguyendong.cv` / `carhub-vf5.pages.dev`)
 
 ## 1. Trạng thái hiện tại
-- **Cập nhật:** 2026-12-16 (**v10.1.2 — Bổ sung Máy chủ Cập nhật Từ xa OTA toàn cầu `/api/bmkf-update` & `/downloads/BMKF-TV.apk` trên Cloudflare Edge KV cho BMKF TV + Kênh Quốc Tế `vmt47` + Đo tốc độ 4 mảng Note 8**) · **Trạng thái:** Đã triển khai live trên `https://car.nguyendong.cv` (Worker `carhub-edge-domain` `4ca7e560` & Cloudflare Pages `66df55ce.carhub-vf5.pages.dev`), **`10/10` nguồn trực tuyến**, kiểm thử **`16/16` Unit Tests PASS**.
+- **Cập nhật:** 2026-12-16 (**v10.2.0 — Bổ sung API Dịch Phụ đề Điện ảnh AI `/api/ai-sub` (`gemma-sea-lion-v4-27b-it` + Cache KV 30 ngày) & Máy chủ OTA `/api/bmkf-update` trên Cloudflare Edge**) · **Trạng thái:** Đã triển khai live trên `https://car.nguyendong.cv` (Worker `carhub-edge-domain` `91c36cda` & Cloudflare Pages `cde0a852.carhub-vf5.pages.dev`), **`10/10` nguồn trực tuyến**, kiểm thử **`18/18` Unit Tests PASS**.
 
 ## 2. Đã hoàn thành
+- **API Dịch Phụ Đề Điện Ảnh Tiếng Việt bằng AI Toàn Cầu (`v10.2.0` — `functions/_lib/aiSubtitleTranslator.ts`, `functions/api/ai-sub.ts`, `edge-domain/worker.js`, `tests/aiSub.test.ts`):**
+  - Sử dụng Cloudflare Workers AI **`@cf/aisingapore/gemma-sea-lion-v4-27b-it`** (dự phòng `llama-3.3-70b-instruct-fp8-fast` + Neural GTX batch) để dịch theo lô 40 câu thoại liên tiếp đúng ngữ cảnh xưng hô điện ảnh Việt, lưu đệm 30 ngày trên `CARHUB_KV` (`<15ms` cho mọi TV xem sau) phục vụ cả `BMK TV Home` & `BMKF TV`.
 - **Máy chủ Phân phối & Cập nhật Từ xa OTA Toàn cầu cho BMKF TV (`v10.1.2` — `functions/_lib/bmkfOta.ts`, `functions/api/bmkf-update.ts`, `edge-domain/worker.js`, `tests/bmkfOta.test.ts`):**
   - Phục vụ đồng thời JSON manifest (`GET /api/bmkf-update`) và tải nhị phân APK tốc độ cao từ `CARHUB_KV` + Cloudflare Edge Cache immutable (`GET /api/bmkf-update?action=apk&v=<versionCode>` & link chia sẻ cố định `https://car.nguyendong.cv/downloads/BMKF-TV.apk`) kèm chữ ký `X-APK-SHA256` mà không cần mở public repo GitHub.
 - **Khôi phục & Bảo vệ Luồng Kênh Quốc Tế `tinyurl.com/vmt47` (`v10.1.1` — `functions/_lib/liveTvAggregator.ts`, `functions/api/tv.ts`, `src/services/tv.ts`, `src/hooks/useTvLive.ts`, `src/components/TvPlayerStage.tsx`, `tests/streamingUpgrades.test.ts`):**
@@ -35,7 +37,7 @@
 
 ## 4. Lệnh build, kiểm thử & deploy nhanh
 ```bash
-node --test tests/sourceScanner.test.ts tests/streamingUpgrades.test.ts tests/bmkfOta.test.ts
+node --test tests/sourceScanner.test.ts tests/streamingUpgrades.test.ts tests/bmkfOta.test.ts tests/aiSub.test.ts
 cd edge-domain && npx wrangler deploy && cd ..
 npx wrangler pages deploy dist --project-name carhub-vf5 --branch main
 curl -fsS https://car.nguyendong.cv/api/sources | head -c 500

@@ -10,5 +10,8 @@ routes = [
 binding = "CARHUB_KV"
 id = "599ef998d13140c2b85552e48c5b9b60"
 
+[ai]
+binding = "AI"
+
 [triggers]
 crons = ["*/30 * * * *"]

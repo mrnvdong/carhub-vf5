@@ -1,5 +1,6 @@
 import { buildTrustedJsonHeaders, isTrustedAppRequest } from '../functions/_lib/security.ts';
 import { handleBmkfOtaRequest } from '../functions/_lib/bmkfOta.ts';
+import { handleAiSubRequest } from '../functions/_lib/aiSubtitleTranslator.ts';
 import {
   getAllStreamingTelemetry,
   getPublicRegistryView,
@@ -329,6 +330,9 @@ async function proxyToUpstream(request, incomingUrl) {
 export default {
   async fetch(request, env, ctx) {
     const incomingUrl = new URL(request.url);
+    if (incomingUrl.pathname === '/api/ai-sub') {
+      return handleAiSubRequest(request, env, (p) => ctx.waitUntil(p));
+    }
     if (
       incomingUrl.pathname === '/api/bmkf-update' ||
       incomingUrl.pathname.toLowerCase() === '/downloads/bmkf-tv.apk'
