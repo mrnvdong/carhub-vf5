@@ -79,7 +79,16 @@ function sanitizePendingNav(nav: any) {
   };
 }
 
-const VALID_MOVIE_SOURCES = new Set(['kkphim', 'vsmov', 'cobephim', 'nguonc', 'k20']);
+const VALID_MOVIE_SOURCES = new Set([
+  'kkphim',
+  'vsmov',
+  'cobephim',
+  'nguonc',
+  'k20',
+  'showbox',
+  'khophim',
+  'sport_tv',
+]);
 
 function sanitizeMovieItem(m: any) {
   if (!m || typeof m.slug !== 'string' || !m.slug.trim()) return null;
@@ -251,6 +260,7 @@ export async function onRequestGet(context: any) {
             savedPlaces: Array.isArray(record.data.savedPlaces) ? record.data.savedPlaces : [],
             movieFavorites: Array.isArray(record.data.movieFavorites) ? record.data.movieFavorites : [],
             movieHistory: Array.isArray(record.data.movieHistory) ? record.data.movieHistory : [],
+            tvFavorites: Array.isArray(record.data.tvFavorites) ? record.data.tvFavorites : [],
             customHazards: Array.isArray(record.data.customHazards) ? record.data.customHazards : [],
             pendingNav: record.data.pendingNav || null,
             remoteCmd: null,
@@ -326,9 +336,11 @@ export async function onRequestPost(context: any) {
       savedPlaces: Array.isArray(existing?.savedPlaces) ? existing.savedPlaces : [],
       movieFavorites: Array.isArray(existing?.movieFavorites) ? existing.movieFavorites : [],
       movieHistory: Array.isArray(existing?.movieHistory) ? existing.movieHistory : [],
+      tvFavorites: Array.isArray(existing?.tvFavorites) ? existing.tvFavorites : [],
       customHazards: Array.isArray(existing?.customHazards) ? existing.customHazards : [],
       pendingNav: existing?.pendingNav || null,
       remoteCmd: null,
+      ...(existing?.lastWatchSyncDevice ? { lastWatchSyncDevice: existing.lastWatchSyncDevice } : {}),
     };
 
     // 1. Send-to-Car Navigation
@@ -439,9 +451,11 @@ export async function onRequestPost(context: any) {
       savedPlaces,
       movieFavorites,
       movieHistory,
+      tvFavorites: baseRecord.tvFavorites,
       customHazards,
       pendingNav: baseRecord.pendingNav,
       remoteCmd: null,
+      ...(existing?.lastWatchSyncDevice ? { lastWatchSyncDevice: existing.lastWatchSyncDevice } : {}),
     };
 
     const storageUsed = await writeStoredRecord(code, payload, env);

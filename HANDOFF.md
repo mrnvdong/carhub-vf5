@@ -1,9 +1,11 @@
 # HANDOFF — CarHub VF5 (`car.nguyendong.cv` / `carhub-vf5.pages.dev`)
 
 ## 1. Trạng thái hiện tại
-- **Cập nhật:** 2026-12-16 (**v10.2.2 — Nâng cấp Bộ lọc Gia đình 18+ Đa Tầng (~1.000 slug `phim-18` & tựa gốc nhúng sẵn + sửa API `KKPhim v1` giữ nguyên nhãn `category` + tách nghĩa tiếng Việt có dấu) + Máy chủ OTA Đa Ứng Dụng `/api/bmkf-update` + AI Dịch Phụ đề `/api/ai-sub`**) · **Trạng thái:** Đã triển khai live trên `https://car.nguyendong.cv` (`509dd384.carhub-vf5.pages.dev`), **`10/10` nguồn trực tuyến**, kiểm thử **`19/19` Unit Tests PASS**.
+- **Cập nhật:** 2026-12-16 (**v10.3.0 — Đồng bộ Đám mây Đa Thiết Bị 6 Chữ Số `/api/watch-sync` (`BMK TV Home ↔ BMKF TV ↔ CarHub VF5`) trên cùng khoá `sync:${code}` `CARHUB_KV` + Nâng cấp Bộ lọc 18+ Đa Tầng (~1.000 slug) + Máy chủ OTA Đa Ứng Dụng `/api/bmkf-update` + AI Dịch Phụ đề `/api/ai-sub`**) · **Trạng thái:** Đã triển khai live trên `https://car.nguyendong.cv`, **`10/10` nguồn trực tuyến**, kiểm thử **`23/23` Unit Tests PASS**.
 
 ## 2. Đã hoàn thành
+- **Đồng bộ Đám mây Gia đình Đa Thiết Bị 6 Chữ Số (`v10.3.0` — `functions/_lib/watchSync.ts`, `functions/api/watch-sync.ts`, `functions/api/sync.ts`, `edge-domain/worker.js`, `tests/watchSync.test.ts`):**
+  - Mở API Edge tốc độ cao `GET/POST /api/watch-sync` đọc/ghi trực tiếp vào cùng khoá `sync:${code}` trên `CARHUB_KV` với CarHub VF5 (tương thích native Android OkHttp của `BMK TV Home` & `BMKF TV`), tự động hợp nhất thông minh `movieHistory` theo `updatedAt` (chuẩn hóa `K20 ↔ nguonc` và `ms ↔ giây`), đồng bộ `movieFavorites` (`kkphim`, `showbox`, `cobephim`, `nguonc`, `vsmov`, `khophim`) + `tvFavorites` mà vẫn giữ nguyên vẹn 100% danh sách nhạc YouTube, điểm ghim bản đồ và cảnh báo camera của màn xe VF5.
 - **Nâng cấp Bộ lọc 18+ Đa Tầng Chống Lọt Lưới (`v10.2.2` — `functions/_lib/adultFilter.ts`, `functions/_lib/adultSlugsSeed.ts`, `functions/api/movie.ts`, `tests/streamingUpgrades.test.ts`):**
   - Chuyển endpoint `moi-cap-nhat` của KKPhim từ `/danh-sach/phim-moi-cap-nhat-v3` (bị cắt mất `category`) sang `/v1/api/danh-sach/phim-moi-cap-nhat` để giữ đủ `category: [{"slug": "phim-18"}]`; nhúng sẵn **986** mã slug & tựa gốc `phim-18` từ toàn bộ 62 trang NguonC + KKPhim, hỗ trợ khớp chéo bỏ hậu tố năm (`-2008`, `-2024`) và regex tiếng Việt có dấu (`bạn tình`, `dục vọng`, `khiêu dâm`, `Vivamax`...) không gây chặn nhầm phim chính thống (*Bản Tình Ca Mùa Đông*, *Hoan Lạc Tụng*, *1917*).
 - **API Dịch Phụ Đề Điện Ảnh Tiếng Việt bằng AI Toàn Cầu (`v10.2.0` — `functions/_lib/aiSubtitleTranslator.ts`, `functions/api/ai-sub.ts`, `edge-domain/worker.js`, `tests/aiSub.test.ts`):**
@@ -39,7 +41,7 @@
 
 ## 4. Lệnh build, kiểm thử & deploy nhanh
 ```bash
-node --test tests/sourceScanner.test.ts tests/streamingUpgrades.test.ts tests/bmkfOta.test.ts tests/aiSub.test.ts
+node --test tests/sourceScanner.test.ts tests/streamingUpgrades.test.ts tests/bmkfOta.test.ts tests/aiSub.test.ts tests/watchSync.test.ts
 cd edge-domain && npx wrangler deploy && cd ..
 npx wrangler pages deploy dist --project-name carhub-vf5 --branch main
 curl -fsS https://car.nguyendong.cv/api/sources | head -c 500

@@ -1,6 +1,7 @@
 import { buildTrustedJsonHeaders, isTrustedAppRequest } from '../functions/_lib/security.ts';
 import { handleBmkfOtaRequest } from '../functions/_lib/bmkfOta.ts';
 import { handleAiSubRequest } from '../functions/_lib/aiSubtitleTranslator.ts';
+import { handleWatchSyncRequest } from '../functions/_lib/watchSync.ts';
 import {
   getAllStreamingTelemetry,
   getPublicRegistryView,
@@ -332,6 +333,9 @@ export default {
     const incomingUrl = new URL(request.url);
     if (incomingUrl.pathname === '/api/ai-sub') {
       return handleAiSubRequest(request, env, (p) => ctx.waitUntil(p));
+    }
+    if (incomingUrl.pathname === '/api/watch-sync') {
+      return handleWatchSyncRequest(request, incomingUrl, env);
     }
     const lowerPath = incomingUrl.pathname.toLowerCase();
     if (
