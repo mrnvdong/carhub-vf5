@@ -128,6 +128,40 @@ test('AdultContentFilter blocks raw JSON 18+ categories, JAV codes, disguised ti
   );
   assert.equal(isExplicitAdultQuery('Dune Part Two 4K'), false);
   assert.equal(isAdultTvChannel({ name: 'FIFA+ HD', group: GLOBAL_FAST_SPORTS_GROUP }), false);
+
+  // 5. Disguised `phim-18` seed & year-stripped cross-provider matching + Vietnamese accented disambiguation
+  assert.equal(
+    isAdultNormalizedMovie({
+      name: 'Rắn Và Khuyên Lưỡi',
+      originName: 'Snakes and Earrings',
+      slug: 'ran-va-khuyen-luoi-2008',
+    }),
+    true
+  );
+  assert.equal(
+    isAdultNormalizedMovie({
+      name: 'Hợp Đồng Bao Nuôi',
+      originName: 'Sugar Contract',
+      slug: 'hop-dong-bao-nuoi',
+    }),
+    true
+  );
+  assert.equal(
+    isAdultNormalizedMovie({
+      name: 'Bản Tình Ca Mùa Đông',
+      originName: 'Winter Sonata',
+      slug: 'ban-tinh-ca-mua-dong',
+    }),
+    false
+  );
+  assert.equal(
+    isAdultNormalizedMovie({
+      name: 'Hoan Lạc Tụng',
+      originName: 'Ode to Joy',
+      slug: 'hoan-lac-tung',
+    }),
+    false
+  );
 });
 
 test('ShowBox parser filters unsafe/junk streams, ranks tiers cleanly, and converts SRT to Safari WebVTT', () => {

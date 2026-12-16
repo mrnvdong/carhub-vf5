@@ -1,9 +1,11 @@
 # HANDOFF — CarHub VF5 (`car.nguyendong.cv` / `carhub-vf5.pages.dev`)
 
 ## 1. Trạng thái hiện tại
-- **Cập nhật:** 2026-12-16 (**v10.2.1 — Mở rộng Máy chủ OTA Đa Ứng Dụng `/api/bmkf-update` cho cả `BMKF TV` (`/downloads/BMKF-TV.apk`) & `BMK TV Home` (`/downloads/BMK-TV-Home.apk`) + API Dịch Phụ đề AI `/api/ai-sub`**) · **Trạng thái:** Đã triển khai live trên `https://car.nguyendong.cv` (Worker `carhub-edge-domain` `80edd47f`), **`10/10` nguồn trực tuyến**, kiểm thử **`19/19` Unit Tests PASS**.
+- **Cập nhật:** 2026-12-16 (**v10.2.2 — Nâng cấp Bộ lọc Gia đình 18+ Đa Tầng (~1.000 slug `phim-18` & tựa gốc nhúng sẵn + sửa API `KKPhim v1` giữ nguyên nhãn `category` + tách nghĩa tiếng Việt có dấu) + Máy chủ OTA Đa Ứng Dụng `/api/bmkf-update` + AI Dịch Phụ đề `/api/ai-sub`**) · **Trạng thái:** Đã triển khai live trên `https://car.nguyendong.cv` (`509dd384.carhub-vf5.pages.dev`), **`10/10` nguồn trực tuyến**, kiểm thử **`19/19` Unit Tests PASS**.
 
 ## 2. Đã hoàn thành
+- **Nâng cấp Bộ lọc 18+ Đa Tầng Chống Lọt Lưới (`v10.2.2` — `functions/_lib/adultFilter.ts`, `functions/_lib/adultSlugsSeed.ts`, `functions/api/movie.ts`, `tests/streamingUpgrades.test.ts`):**
+  - Chuyển endpoint `moi-cap-nhat` của KKPhim từ `/danh-sach/phim-moi-cap-nhat-v3` (bị cắt mất `category`) sang `/v1/api/danh-sach/phim-moi-cap-nhat` để giữ đủ `category: [{"slug": "phim-18"}]`; nhúng sẵn **986** mã slug & tựa gốc `phim-18` từ toàn bộ 62 trang NguonC + KKPhim, hỗ trợ khớp chéo bỏ hậu tố năm (`-2008`, `-2024`) và regex tiếng Việt có dấu (`bạn tình`, `dục vọng`, `khiêu dâm`, `Vivamax`...) không gây chặn nhầm phim chính thống (*Bản Tình Ca Mùa Đông*, *Hoan Lạc Tụng*, *1917*).
 - **API Dịch Phụ Đề Điện Ảnh Tiếng Việt bằng AI Toàn Cầu (`v10.2.0` — `functions/_lib/aiSubtitleTranslator.ts`, `functions/api/ai-sub.ts`, `edge-domain/worker.js`, `tests/aiSub.test.ts`):**
   - Sử dụng Cloudflare Workers AI **`@cf/aisingapore/gemma-sea-lion-v4-27b-it`** (dự phòng `llama-3.3-70b-instruct-fp8-fast` + Neural GTX batch) để dịch theo lô 40 câu thoại liên tiếp đúng ngữ cảnh xưng hô điện ảnh Việt, lưu đệm 30 ngày trên `CARHUB_KV` (`<15ms` cho mọi TV xem sau) phục vụ cả `BMK TV Home` & `BMKF TV`.
 - **Máy chủ Phân phối & Cập nhật Từ xa OTA Toàn cầu cho BMKF TV (`v10.1.2` — `functions/_lib/bmkfOta.ts`, `functions/api/bmkf-update.ts`, `edge-domain/worker.js`, `tests/bmkfOta.test.ts`):**

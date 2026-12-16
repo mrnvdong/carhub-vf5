@@ -671,16 +671,23 @@ async function handleMovieRequest(
     try {
       if (type === 'moi-cap-nhat' && !hasFilters) {
         const res = await runHealed('kkphim', (urls) =>
-          fetchJson(`${urls.kkphimApiBase}/danh-sach/phim-moi-cap-nhat-v3?page=${page}`)
+          fetchJson(
+            `${urls.kkphimApiBase}/v1/api/danh-sach/phim-moi-cap-nhat?page=${page}&limit=${limit}`
+          )
         );
-        const items = Array.isArray(res?.items)
-          ? filterItemsForSafety(
-              res.items
-                .map((it: any) => normalizeMovieItem(it, CDN_IMAGE_BASE, 'kkphim'))
-                .filter((x: any) => x.slug)
-            )
+        const data = res?.data || {};
+        const rawItems = Array.isArray(data.items)
+          ? data.items
+          : Array.isArray(res?.items)
+          ? res.items
           : [];
-        const pag = res?.pagination || {};
+        const imgDomain = data.APP_DOMAIN_CDN_IMAGE || CDN_IMAGE_BASE;
+        const items = filterItemsForSafety(
+          rawItems
+            .map((it: any) => normalizeMovieItem(it, imgDomain, 'kkphim'))
+            .filter((x: any) => x.slug)
+        );
+        const pag = data?.params?.pagination || res?.pagination || {};
         return new Response(
           JSON.stringify({
             source: 'kkphim',
