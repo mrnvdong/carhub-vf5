@@ -33,6 +33,10 @@ import {
 } from '../functions/_lib/freeGlobalSports.ts';
 import {
   canonicalChannelKey,
+  CURATED_GROUP_ORDER,
+  GROUP_ASIAN,
+  GROUP_INTERNATIONAL,
+  GROUP_LOCAL,
   mergeLiveTvSources,
   parseRichM3uPlaylist,
   SUPPLEMENTAL_PLAYLIST_SOURCES,
@@ -528,4 +532,118 @@ test('Unified Note 8 Sport & Live TV speed telemetry + Residential Domain Healer
   assert.equal(healRes.registry.sources.gavang.webUrl, 'https://gavang99.tv');
   assert.equal(healRes.registry.sources.cobephim.apiUrl, 'https://api2.darkbytes.xyz/api/v1');
   assert.notEqual(healRes.registry.sources.xoilac.url, 'http://127.0.0.1:8080/');
+});
+
+test('International channels from vmttv (Quốc Tế, In The Box, Hàn · Trung · Châu Á) stay prominent and protected from disguised udpxy/dead-proxy hijacking', () => {
+  // Quốc Tế & Hàn · Trung · Châu Á must appear ahead of Địa phương in CURATED_GROUP_ORDER
+  const intlTabIdx = CURATED_GROUP_ORDER.indexOf(GROUP_INTERNATIONAL);
+  const asianTabIdx = CURATED_GROUP_ORDER.indexOf(GROUP_ASIAN);
+  const localTabIdx = CURATED_GROUP_ORDER.indexOf(GROUP_LOCAL);
+  assert.ok(intlTabIdx > 0 && intlTabIdx < localTabIdx);
+  assert.ok(asianTabIdx > intlTabIdx && asianTabIdx < localTabIdx);
+
+  const vmttvIntl = [
+    '#EXTM3U',
+    '#EXTINF:-1 group-title="Quốc Tế",ABC Australia',
+    '#KODIPROP:inputstream.adaptive.license_type=clearkey',
+    '#KODIPROP:inputstream.adaptive.license_key=11111111111111111111111111111111:22222222222222222222222222222222',
+    'https://s935.cdn.mytvnet.vn/pkg20/live_dzones/aplus.smil/manifest.mpd',
+    '#EXTINF:-1 group-title="Quốc Tế",HBO',
+    '#KODIPROP:inputstream.adaptive.license_type=clearkey',
+    '#KODIPROP:inputstream.adaptive.license_key=33333333333333333333333333333333:44444444444444444444444444444444',
+    'https://s2129134.cdn.mytvnet.vn/pkg20/live_dzones/hbo.smil/manifest.mpd',
+    '#EXTINF:-1 group-title="📦| In The Box",Hollywood Classics',
+    '#KODIPROP:inputstream.adaptive.license_type=clearkey',
+    '#KODIPROP:inputstream.adaptive.license_key=55555555555555555555555555555555:66666666666666666666666666666666',
+    'https://livevlisctcdnw.seenow.vn/Live_DASHDRM1/HC/manifest.mpd',
+    '#EXTINF:-1 group-title="Quốc Tế",Asian Food Network',
+    'https://freem3u.xyz/api/live/play.m3u8?vid=215',
+    '#EXTINF:-1 group-title="Quốc Tế",Da Vinci HD',
+    'https://vmttv.dpdns.org/tv360/?id=davinci-hd',
+    '#EXTINF:-1 group-title="🇹🇭| Thái Lan",MONOMAX SPORT',
+    'http://3bb.engatetv.com:25461/hstn/line/14',
+    '#EXTINF:-1 group-title="🇨🇳| Trung Quốc",CCTV10',
+    'http://74.91.26.218:82/live/cctv10hd.m3u8',
+    '#EXTINF:-1 group-title="🇨🇳| Trung Quốc",CCTV2',
+    'http://74.91.26.218:82/live/cctv2hd.m3u8',
+  ].join('\n');
+
+  const pollutedSupp = [
+    '#EXTM3U',
+    '#EXTINF:-1 group-title="Movies",HBO HD',
+    'http://khaitv.giize.com:8090/225.1.4.90:30120?pkt_size=1316&buffer_size=409600',
+    '#EXTINF:-1 group-title="Movies",Hollywood Classics',
+    'https://toiyeuvietnam.dpdns.org/Start/VMT678_HW',
+    '#EXTINF:-1 group-title="Movies",Hollywood Classics Backup',
+    'https://HaNoiIPTV.short.gy/HaNoiIPTV-Hollywood_Classics',
+    '#EXTINF:-1 group-title="Cooking",Asian Food Network Vietnam',
+    'https://freem3u.xyz/api/live/play.m3u8?vid=215',
+  ].join('\n');
+
+  const tvSpeed = sanitizeTvSpeedTelemetry({
+    measuredBy: 'note8-vn',
+    wanMode: 'wifi',
+    cdnMetrics: {
+      hanoiiptv: { ok: false, streamTtfbMs: 5000, throughputMbps: 0, speedScore: 0 },
+      freem3u: { ok: true, streamTtfbMs: 170, throughputMbps: 14.2, speedScore: 95 },
+    },
+  });
+
+  const primary = parseRichM3uPlaylist(vmttvIntl, 'vmttv', true).channels;
+  const supp = parseRichM3uPlaylist(pollutedSupp, 'thung65-free', true).channels;
+  // Disguised udpxy multicast & dead toiyeuvietnam.dpdns.org are rejected at parse time
+  assert.equal(
+    supp.some((c) => c.url.includes('khaitv.giize.com') || c.url.includes('toiyeuvietnam.dpdns.org')),
+    false
+  );
+
+  // Rewrite Hollywood Classics Backup name to test offline HaNoiIPTV demotion vs seenow ClearKey MPD
+  const suppForMerge = parseRichM3uPlaylist(
+    [
+      '#EXTM3U',
+      '#EXTINF:-1 group-title="Movies",Hollywood Classics',
+      'https://HaNoiIPTV.short.gy/HaNoiIPTV-Hollywood_Classics',
+      '#EXTINF:-1 group-title="Cooking",Asian Food Network Vietnam',
+      'https://freem3u.xyz/api/live/play.m3u8?vid=215',
+    ].join('\n'),
+    'bugsfree-vn',
+    true
+  ).channels;
+
+  const merged = mergeLiveTvSources({
+    primaryChannels: primary,
+    supplementalLists: [suppForMerge],
+    includeSeeds: true,
+    tvSpeed,
+  });
+
+  const intlChannels = merged.channels.filter((c) => c.group === GROUP_INTERNATIONAL);
+  const asianChannels = merged.channels.filter((c) => c.group === GROUP_ASIAN);
+
+  // HBO ranks #1 in Quốc Tế ahead of ABC Australia, and uses working mytvnet.vn MPD
+  assert.equal(intlChannels[0].id, 'hbo');
+  assert.ok(intlChannels[0].url.includes('cdn.mytvnet.vn'));
+  const abcIdx = intlChannels.findIndex((c) => c.id === 'abcaustralia');
+  assert.ok(abcIdx > 0);
+
+  // Hollywood Classics lands in Quốc Tế and working seenow.vn MPD outranks offline HaNoiIPTV!
+  const hw = intlChannels.find((c) => c.id === 'hollywoodclassics');
+  assert.ok(hw);
+  assert.ok(hw.url.includes('seenow.vn'), `Expected seenow.vn #1 over dead HaNoiIPTV, got ${hw.url}`);
+
+  // Asian Food Network Vietnam merges into Asian Food Network without spawning a duplicate in Địa phương
+  assert.equal(
+    merged.channels.filter((c) => c.name.toLowerCase().includes('asian food')).length,
+    1
+  );
+  assert.ok(intlChannels.some((c) => c.id === 'asianfoodnetwork'));
+
+  // Da Vinci HD in Quốc Tế is preserved rather than dropped
+  assert.ok(intlChannels.some((c) => c.id === 'davinci'));
+
+  // MONOMAX SPORT & numeric CCTV2 < CCTV10 land cleanly in Hàn · Trung · Châu Á
+  assert.ok(asianChannels.some((c) => c.name === 'MONOMAX SPORT'));
+  const cctv2Idx = asianChannels.findIndex((c) => c.id === 'cctv2');
+  const cctv10Idx = asianChannels.findIndex((c) => c.id === 'cctv10');
+  assert.ok(cctv2Idx >= 0 && cctv2Idx < cctv10Idx);
 });

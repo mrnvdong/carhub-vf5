@@ -27,7 +27,8 @@ export const GROUP_TV360_SPORT = 'TV360 & Thể Thao';
 export const GROUP_GLOBAL_SPORTS = GLOBAL_FAST_SPORTS_GROUP;
 export const GROUP_ENTERTAINMENT = 'Giải trí & TVB';
 export const GROUP_LOCAL = 'Địa phương';
-export const GROUP_INTERNATIONAL = 'Quốc tế & Châu Á';
+export const GROUP_INTERNATIONAL = 'Quốc Tế';
+export const GROUP_ASIAN = 'Hàn · Trung · Châu Á';
 export const GROUP_RADIO = 'Radio';
 export const GROUP_EXTRA = 'Phim & Sự kiện (vmttv)';
 
@@ -39,9 +40,10 @@ export const CURATED_GROUP_ORDER: string[] = [
   GROUP_SCTV,
   GROUP_TV360_SPORT,
   GROUP_GLOBAL_SPORTS,
+  GROUP_INTERNATIONAL,
+  GROUP_ASIAN,
   GROUP_ENTERTAINMENT,
   GROUP_LOCAL,
-  GROUP_INTERNATIONAL,
   GROUP_EXTRA,
 ];
 
@@ -670,6 +672,35 @@ export function canonicalChannelKey(rawName: string): string {
     case 'onsportsplus':
     case 'onsports+':
       return 'onsports+';
+    case 'asianfoodnetworkvietnam':
+      return 'asianfoodnetwork';
+    case 'outdoorchannelvietnam':
+      return 'outdoorchannel';
+    case 'hbovietnam':
+      return 'hbo';
+    case 'cinemaxvietnam':
+      return 'cinemax';
+    case 'axnvietnam':
+      return 'axn';
+    case 'warnertvvietnam':
+      return 'warnertv';
+    case 'cartoonnetworkvietnam':
+      return 'cartoonnetwork';
+    case 'discoveryvietnam':
+    case 'discoverychannelvietnam':
+      return 'discovery';
+    case 'animalplanetvietnam':
+      return 'animalplanet';
+    case 'davincivietnam':
+      return 'davinci';
+    case 'dreamworksvietnam':
+      return 'dreamworks';
+    case 'kixvietnam':
+      return 'kix';
+    case 'tlcvietnam':
+      return 'tlc';
+    case 'hgtvvietnam':
+      return 'hgtv';
     default:
       return norm;
   }
@@ -829,9 +860,11 @@ export function computeDynamicMirrorPriority(
     return metric.ok ? base : 94;
   }
 
-  // Demote offline/stalled clear HLS CDNs below all healthy clear HLS mirrors while staying < 60
+  // Demote offline/stalled clear HLS CDNs (e.g. timed-out HaNoiIPTV) below healthy ClearKey DASH (62-65)
+  // so international channels on mytvnet.vn / seenow.vn never stall on dead supplemental mirrors,
+  // while still staying ahead of flaky vmttv.dpdns.org MPD (78).
   if (!metric.ok) {
-    return Math.max(base, 56);
+    return Math.max(base, 74);
   }
 
   const dynamicRank =
@@ -941,6 +974,26 @@ export function classifyCuratedGroup(
     return GROUP_VTVCAB;
   }
   if (
+    g.includes('hanquoc') ||
+    g.includes('trungquoc') ||
+    g.includes('thailan') ||
+    g === 'korea' ||
+    g === 'china' ||
+    g === 'thailand' ||
+    /^cctv\d/.test(n)
+  ) {
+    return GROUP_ASIAN;
+  }
+  if (
+    g.includes('quocte') ||
+    g.includes('inthebox') ||
+    g.includes('nhat') ||
+    g.includes('anh') ||
+    g.includes('israel')
+  ) {
+    return GROUP_INTERNATIONAL;
+  }
+  if (
     g.includes('thethao') ||
     g.includes('tv360') ||
     g.includes('vtvprime') ||
@@ -962,17 +1015,18 @@ export function classifyCuratedGroup(
   ) {
     return GROUP_LOCAL;
   }
-  if (g.includes('giaitri') || g.includes('tvb') || g.includes('inthebox') || g.includes('phim')) {
+  if (g.includes('giaitri') || g.includes('tvb') || g.includes('phim')) {
     return GROUP_ENTERTAINMENT;
   }
   if (
-    g.includes('quocte') ||
-    g.includes('hanquoc') ||
-    g.includes('trungquoc') ||
-    g.includes('nhat') ||
-    g.includes('anh') ||
-    g.includes('thailan') ||
-    g.includes('israel')
+    g === 'cooking' ||
+    g === 'outdoor' ||
+    g === 'documentary' ||
+    g === 'movies' ||
+    g === 'kids' ||
+    g === 'animation' ||
+    g === 'business' ||
+    g === 'lifestyle'
   ) {
     return GROUP_INTERNATIONAL;
   }
@@ -1140,9 +1194,11 @@ export function parseRichM3uPlaylist(
 
         streamUrl = normalizeLiveStreamUrl(streamUrl);
 
-        // Drop ISP-only multicast proxies (/udp/, /rtp/) & malformed/unsafe URLs
+        // Drop ISP-only multicast proxies (/udp/, /rtp/, disguised udpxy 224.0.0.0-239.255.255.255:port),
+        // known dead proxy hijackers (khaitv.giize.com, toiyeuvietnam.dpdns.org), & malformed/unsafe URLs
         const isMulticastOrMalformed =
-          /\/udp\/|\/rtp\//i.test(streamUrl) ||
+          /\/(?:udp|rtp)\/|\/(?:22[4-9]|23\d)(?:\.\d{1,3}){3}:\d+|pkt_size=1316/i.test(streamUrl) ||
+          /khaitv\.giize\.com|toiyeuvietnam\.dpdns\.org/i.test(streamUrl) ||
           /\s/.test(streamUrl) ||
           !isSafePublicHttpUrl(streamUrl);
 
@@ -1305,16 +1361,69 @@ export function buildSeedTvChannels(tvSpeed?: TvSpeedTelemetryDoc): AggregatedTv
   return [...vnSeeds, ...fastChannels];
 }
 
+const INTERNATIONAL_FLAGSHIP_ORDER: string[] = [
+  'hbo',
+  'cinemax',
+  'warnertv',
+  'axn',
+  'boxmovie1',
+  'boxhits',
+  'hollywoodclassics',
+  'cinemaworld',
+  'filmbox',
+  'kix',
+  'discovery',
+  'discoveryasia',
+  'animalplanet',
+  'bbcearth',
+  'history',
+  'dmax',
+  'outdoorchannel',
+  'cgtndocumentary',
+  'cartoonnetwork',
+  'cartoonito',
+  'dreamworks',
+  'bbccbeebies',
+  'davinci',
+  'babytv',
+  'cnn',
+  'bbcworldnews',
+  'bloomberg',
+  'cnbc',
+  'nhkworld',
+  'kbsworld',
+  'dw',
+  'france24',
+  'cna',
+  'tv5monde',
+  'aljazeeraenglish',
+  'trtworld',
+  'arirang',
+  'cgtn',
+  'abcaustralia',
+  'asianfoodnetwork',
+  'bbclifestyle',
+  'hgtv',
+  'tlc',
+  'fashiontv',
+  'musicbox',
+  'woman',
+];
+
 function channelSortRank(ch: AggregatedTvChannel): number {
   const id = ch.id;
-  const numMatch = id.match(/^(vtv|htv|sctv|thvl|tv360\+?)(\d+)$/);
+  const numMatch = id.match(/^(vtv|htv|sctv|thvl|tv360\+?|cctv)(\d+)(\+?)$/);
   if (numMatch) {
     const n = Number(numMatch[2]);
-    if (Number.isFinite(n)) return n;
+    if (Number.isFinite(n)) return numMatch[3] === '+' ? n + 0.5 : n;
   }
   if (id.startsWith('fast_')) {
     const fastIdx = FREE_GLOBAL_SPORTS_CHANNELS.findIndex((c) => c.id === id);
     if (fastIdx >= 0) return fastIdx + 1;
+  }
+  if (ch.group === GROUP_INTERNATIONAL) {
+    const intlIdx = INTERNATIONAL_FLAGSHIP_ORDER.indexOf(id);
+    if (intlIdx >= 0) return intlIdx + 1;
   }
   if (id === 'vtv5taynguyen') return 5.1;
   if (id === 'vtv5taynambo') return 5.2;
@@ -1429,6 +1538,15 @@ export function mergeLiveTvSources(opts: {
     } else {
       if (!existing.tvgId && ch.tvgId) existing.tvgId = ch.tvgId;
       if (isPrimaryVmttv && ch.tvgId && !isLegacyVtv10Url) existing.tvgId = ch.tvgId;
+      if (
+        isPrimaryVmttv &&
+        (ch.group === GROUP_INTERNATIONAL || ch.group === GROUP_ASIAN) &&
+        existing.group !== ch.group
+      ) {
+        existing.group = ch.group;
+        existing.rawGroup = ch.rawGroup;
+        existing.displayName = cleanDisplayName(ch.name);
+      }
       if (!existing.logo && ch.logo) existing.logo = ch.logo;
       if (!ch.isDuplicateContent) existing.isDuplicateContent = false;
       if (!ch.isVod) existing.isVod = false;
@@ -1501,11 +1619,14 @@ export function mergeLiveTvSources(opts: {
 
     const primary = sortedFull[0];
     const isTv360Plus = b.canonicalKey.startsWith('tv360+');
+    const isPreservedIntlGroup =
+      b.group === GROUP_INTERNATIONAL || b.group === GROUP_ASIAN;
     const onlyFlakyDeadProxy =
       sortedFull.length === 1 &&
       /vmttv\.dpdns\.org/i.test(primary.url) &&
       !primary.clearKey &&
-      !isTv360Plus;
+      !isTv360Plus &&
+      !isPreservedIntlGroup;
 
     if (onlyFlakyDeadProxy && includeSeeds) {
       continue;

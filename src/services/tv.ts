@@ -44,13 +44,14 @@ export function buildTvProxyUrl(channel: TvChannel, targetUrl?: string): string 
   return `/api/tv?${params.toString()}`;
 }
 
-const TV_PLAYLIST_CACHE_KEY = 'carhub_tv_playlist_cache_v3';
+const TV_PLAYLIST_CACHE_KEY = 'carhub_tv_playlist_cache_v4';
 const TV_PLAYLIST_CACHE_TTL_MS = 30 * 60 * 1000;
 
 export function clearTvPlaylistCache(): void {
   try {
     localStorage.removeItem('carhub_tv_playlist_cache_v1');
     localStorage.removeItem('carhub_tv_playlist_cache_v2');
+    localStorage.removeItem('carhub_tv_playlist_cache_v3');
     localStorage.removeItem(TV_PLAYLIST_CACHE_KEY);
   } catch {}
 }
@@ -62,6 +63,11 @@ export async function fetchTvPlaylist(
 ): Promise<{ data: TvPlaylistData | null; error?: string }> {
   const normalizedUrl = playlistUrl.trim() || DEFAULT_TV_PLAYLIST_URL;
   const hideAdult = loadHideAdultContent();
+  try {
+    localStorage.removeItem('carhub_tv_playlist_cache_v1');
+    localStorage.removeItem('carhub_tv_playlist_cache_v2');
+    localStorage.removeItem('carhub_tv_playlist_cache_v3');
+  } catch {}
   if (!forceRefresh) {
     try {
       const raw = localStorage.getItem(TV_PLAYLIST_CACHE_KEY);

@@ -440,7 +440,7 @@ export async function onRequestGet(context: any) {
       tvSpeed.measuredBy === 'note8-vn' ? tvSpeed.ranking.slice(0, 4).join('-') : 'def';
     const cache = (caches as any).default;
     const cacheKey = new Request(
-      `https://carhub-tv-playlist.internal/v7?u=${encodeURIComponent(sourceParam)}&safe=${hideAdult ? 1 : 0}&r=${rankSig}`
+      `https://carhub-tv-playlist.internal/v8?u=${encodeURIComponent(sourceParam)}&safe=${hideAdult ? 1 : 0}&r=${rankSig}`
     );
     if (cache) {
       try {

@@ -609,7 +609,8 @@ export const TvPlayerStage: React.FC<TvPlayerStageProps> = ({
       const lacksMseClearKey =
         canNative &&
         typeof window !== 'undefined' &&
-        typeof window.MediaSource === 'undefined';
+        typeof window.MediaSource === 'undefined' &&
+        typeof (window as any).ManagedMediaSource === 'undefined';
       const mirrors = getChannelEffectiveMirrors(targetChannel);
       const startIdx = resetTriedMirrors
         ? pickPreferredMirrorIndex(targetChannel, requestedIdx, lacksMseClearKey)
