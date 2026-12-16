@@ -7,9 +7,14 @@
 
 import { isAdultTvChannel, shouldHideAdult } from '../_lib/adultFilter';
 import {
-  buildGlobalFastTvChannels,
-  GLOBAL_FAST_SPORTS_GROUP,
-} from '../_lib/freeGlobalSports';
+  CURATED_GROUP_ORDER,
+  mergeLiveTvSources,
+  normalizeLiveStreamUrl,
+  parseRichM3uPlaylist,
+  SUPPLEMENTAL_PLAYLIST_SOURCES,
+  VERIFIED_SEEDS,
+} from '../_lib/liveTvAggregator';
+import { FREE_GLOBAL_SPORTS_CHANNELS } from '../_lib/freeGlobalSports';
 import {
   buildTrustedJsonHeaders,
   getTrustedCorsOrigin,
@@ -26,15 +31,6 @@ const DEFAULT_PLAYLIST_URL = 'https://tinyurl.com/vmt47';
 const DEFAULT_UA =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
 const VLC_FALLBACK_UA = 'VLC/3.0.20 LibVLC/3.0.20';
-
-function normalizeLiveStreamUrl(rawUrl: string): string {
-  // Wowza Streaming Engine (vd VOV Giao thông str.vov.gov.vn/...sdp_aac/chunklist_w12345.m3u8)
-  // xoay vòng session w<id> liên tục; đổi về /playlist.m3u8 để luôn cấp session mới 24/7!
-  if (/\.sdp[a-z0-9_-]*\/chunklist_w\d+\.m3u8(\?.*)?$/i.test(rawUrl)) {
-    return rawUrl.replace(/\/chunklist_w\d+\.m3u8(\?.*)?$/i, '/playlist.m3u8$1');
-  }
-  return rawUrl;
-}
 
 async function fetchStreamUpstream(
   rawTargetUrl: string,
@@ -97,165 +93,78 @@ async function fetchStreamUpstream(
   return { response: first.response, finalUrl: first.finalUrl, usedUa: primaryUa };
 }
 
-const PRIORITY_GROUPS: string[] = [
-  'VTV',
-  'Radio',
-  'HTV',
-  'HTVC',
-  'Thể Thao',
-  GLOBAL_FAST_SPORTS_GROUP,
-  'VTVcab',
-  'SCTV',
-  'Sự Kiện TV360',
-  'Sự Kiện VTVPrime',
-  'Giải Trí',
-  'LIVE EVENTS 🔴',
-  'Địa phương',
-  '🌐| Thiết yếu',
-  'TVB',
-  '🔴 ⚽ COLA TV',
-  '🔴 ⚽ 🏐 GÀ VÀNG 24h',
-  'Quốc Tế',
-];
-
 function isSafeExternalUrl(raw: string): boolean {
   return isSafePublicHttpUrl(raw);
 }
 
-interface ParsedChannel {
-  id: string;
-  name: string;
-  group: string;
-  logo: string;
-  tvgId: string;
-  url: string;
-  ua?: string;
-  referer?: string;
-  isRadio: boolean;
-  isVod: boolean;
-  isDrm: boolean;
-  manifestType: 'hls' | 'mpd';
-  clearKey?: string;
-}
+async function fetchM3uTextSafe(
+  targetUrl: string,
+  timeoutMs: number
+): Promise<{
+  ok: boolean;
+  text: string;
+  finalUrl: string;
+  status: number;
+  error?: string;
+}> {
+  try {
+    const { response: upstream, finalUrl } = await safeFetchExternal(
+      targetUrl,
+      {
+        headers: {
+          'User-Agent': DEFAULT_UA,
+          Accept: '*/*',
+        },
+        signal: AbortSignal.timeout(timeoutMs),
+      },
+      5
+    );
 
-function parseM3uPlaylist(text: string): {
-  epgUrl: string | null;
-  channels: ParsedChannel[];
-  drmCount: number;
-} {
-  const lines = text.split(/\r?\n/);
-  let epgUrl: string | null = null;
-  const channels: ParsedChannel[] = [];
-  let drmCount = 0;
-
-  let current: {
-    name: string;
-    group: string;
-    logo: string;
-    tvgId: string;
-    ua?: string;
-    referer?: string;
-    isDrm: boolean;
-    isMpd: boolean;
-    clearKey?: string;
-  } | null = null;
-
-  let idx = 0;
-
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line) continue;
-
-    if (line.startsWith('#EXTM3U')) {
-      const tvgMatch = line.match(/url-tvg="([^"]+)"/i) || line.match(/x-tvg-url="([^"]+)"/i);
-      if (tvgMatch?.[1]) epgUrl = tvgMatch[1].trim();
-      continue;
-    }
-
-    if (line.startsWith('#EXTINF')) {
-      const groupMatch = line.match(/group-title="([^"]*)"/i);
-      const logoMatch = line.match(/tvg-logo="([^"]*)"/i);
-      const idMatch = line.match(/tvg-id="([^"]*)"/i);
-      const commaIdx = line.lastIndexOf(',');
-      const name = (commaIdx >= 0 ? line.slice(commaIdx + 1) : 'Kênh TV').trim() || 'Kênh TV';
-      current = {
-        name,
-        group: (groupMatch?.[1] || 'Khác').trim() || 'Khác',
-        logo: (logoMatch?.[1] || '').trim(),
-        tvgId: (idMatch?.[1] || '').trim(),
-        isDrm: false,
-        isMpd: false,
+    if (!upstream.ok) {
+      try {
+        await upstream.body?.cancel();
+      } catch {}
+      return {
+        ok: false,
+        text: '',
+        finalUrl: finalUrl || targetUrl,
+        status: 500,
+        error: `Không tải được danh sách kênh TV (HTTP ${upstream.status}).`,
       };
-      continue;
     }
 
-    if (line.startsWith('#EXTVLCOPT:') && current) {
-      const opt = line.slice('#EXTVLCOPT:'.length).trim();
-      if (/^http-user-agent=/i.test(opt)) {
-        current.ua = opt.slice('http-user-agent='.length).trim();
-      } else if (/^http-referrer=/i.test(opt)) {
-        current.referer = opt.slice('http-referrer='.length).trim();
-      }
-      continue;
+    const readRes = await readTextLimited(upstream, 2 * 1024 * 1024);
+    if (!readRes.ok) {
+      return {
+        ok: false,
+        text: '',
+        finalUrl: finalUrl || targetUrl,
+        status: readRes.status,
+        error: 'Danh sách kênh M3U vượt quá giới hạn 2 MB.',
+      };
     }
 
-    if (line.startsWith('#KODIPROP:') && current) {
-      const prop = line.slice('#KODIPROP:'.length).trim();
-      if (/manifest_type\s*=\s*mpd/i.test(prop)) {
-        current.isMpd = true;
-      }
-      if (/license_type\s*=\s*(clearkey|org\.w3\.clearkey|widevine)/i.test(prop)) {
-        current.isDrm = true;
-      }
-      const keyMatch = prop.match(/license_key\s*=\s*(.+)$/i);
-      if (keyMatch?.[1]) {
-        current.clearKey = keyMatch[1].trim();
-        current.isDrm = true;
-      }
-      continue;
+    const text = readRes.text;
+    if (!text.includes('#EXTM3U') && !text.includes('#EXTINF')) {
+      return {
+        ok: false,
+        text: '',
+        finalUrl: finalUrl || targetUrl,
+        status: 422,
+        error: 'Đường dẫn này không phải định dạng danh sách kênh M3U / M3U8 hợp lệ.',
+      };
     }
 
-    if (line.startsWith('#')) continue;
-
-    if (current) {
-      const streamUrl = normalizeLiveStreamUrl(line.split('|')[0].trim());
-      if (isSafeExternalUrl(streamUrl)) {
-        idx++;
-        const urlIsMpd = /\.mpd(\?|$)/i.test(streamUrl) || /\/mpd\.php/i.test(streamUrl);
-        const isMpd = current.isMpd || urlIsMpd;
-        const isDrm = current.isDrm || isMpd;
-        if (isDrm) drmCount++;
-
-        const groupLower = current.group.toLowerCase();
-        const nameLower = current.name.toLowerCase();
-        const isRadio =
-          groupLower.includes('radio') ||
-          /\b(vov\s*[1-5]|vov\s*giao\s*thông|voh\s*fm|fm\s*\d+)/i.test(nameLower);
-        const isVod =
-          groupLower.includes('live events') ||
-          /kkphimplayer|opstream|rumble\.com\/hls-vod/i.test(streamUrl);
-
-        channels.push({
-          id: `tv_${idx}`,
-          name: current.name,
-          group: current.group,
-          logo: current.logo,
-          tvgId: current.tvgId,
-          url: streamUrl,
-          ua: current.ua,
-          referer: current.referer,
-          isRadio,
-          isVod,
-          isDrm,
-          manifestType: isMpd ? 'mpd' : 'hls',
-          clearKey: current.clearKey,
-        });
-      }
-      current = null;
-    }
+    return { ok: true, text, finalUrl: finalUrl || targetUrl, status: 200 };
+  } catch (err: any) {
+    return {
+      ok: false,
+      text: '',
+      finalUrl: targetUrl,
+      status: 500,
+      error: err?.message || 'Lỗi kết nối khi tải danh sách kênh TV.',
+    };
   }
-
-  return { epgUrl, channels, drmCount };
 }
 
 function buildProxyUrl(targetUrl: string, ua?: string, referer?: string): string {
@@ -446,9 +355,24 @@ export async function onRequestPost(context: any) {
       url: String(c?.url || ''),
       ua: typeof c?.ua === 'string' ? c.ua : undefined,
       referer: typeof c?.referer === 'string' ? c.referer : undefined,
+      fallbackUrl: typeof c?.fallbackUrl === 'string' ? c.fallbackUrl : undefined,
     }));
 
-    const settled = await Promise.all(batch.map((ch) => pingSingleChannel(ch)));
+    const settled = await Promise.all(
+      batch.map(async (ch) => {
+        const first = await pingSingleChannel(ch);
+        if (
+          first.status === 'dead' &&
+          ch.fallbackUrl &&
+          ch.fallbackUrl !== ch.url &&
+          isSafeExternalUrl(ch.fallbackUrl)
+        ) {
+          const backup = await pingSingleChannel({ id: ch.id, url: ch.fallbackUrl });
+          if (backup.status === 'live') return backup;
+        }
+        return first;
+      })
+    );
     const checkedAt = Date.now();
     const results: Record<
       string,
@@ -510,7 +434,7 @@ export async function onRequestGet(context: any) {
     const hideAdult = shouldHideAdult(reqUrl);
     const cache = (caches as any).default;
     const cacheKey = new Request(
-      `https://carhub-tv-playlist.internal/v4?u=${encodeURIComponent(sourceParam)}&safe=${hideAdult ? 1 : 0}`
+      `https://carhub-tv-playlist.internal/v6?u=${encodeURIComponent(sourceParam)}&safe=${hideAdult ? 1 : 0}`
     );
     if (cache) {
       try {
@@ -529,63 +453,81 @@ export async function onRequestGet(context: any) {
     }
 
     try {
-      const { response: upstream, finalUrl } = await safeFetchExternal(
-        sourceParam,
-        {
-          headers: {
-            'User-Agent': DEFAULT_UA,
-            Accept: '*/*',
-          },
-          signal: AbortSignal.timeout(9000),
-        },
-        5
-      );
+      const isDefaultMultiSource = sourceParam === DEFAULT_PLAYLIST_URL;
+      let epgUrl: string | null = null;
+      let resolvedSourceUrl = sourceParam;
+      let rawCount = 0;
+      const activeSources: string[] = [];
 
-      if (!upstream.ok) {
-        try {
-          await upstream.body?.cancel();
-        } catch {}
-        return new Response(
-          JSON.stringify({
-            success: false,
-            error: `Không tải được danh sách kênh TV (HTTP ${upstream.status}).`,
-          }),
-          { status: 500, headers: JSON_HEADERS }
-        );
+      let mergedResult: ReturnType<typeof mergeLiveTvSources>;
+
+      if (isDefaultMultiSource) {
+        activeSources.push('official-vn-seeds', 'global-fast-sports');
+        rawCount += VERIFIED_SEEDS.length + FREE_GLOBAL_SPORTS_CHANNELS.length;
+
+        const [primaryFetch, ...suppFetches] = await Promise.all([
+          fetchM3uTextSafe(sourceParam, 8500),
+          ...SUPPLEMENTAL_PLAYLIST_SOURCES.map((src) => fetchM3uTextSafe(src.url, 6000)),
+        ]);
+
+        let primaryChannels: ReturnType<typeof parseRichM3uPlaylist>['channels'] = [];
+        if (primaryFetch.ok) {
+          resolvedSourceUrl = primaryFetch.finalUrl || sourceParam;
+          const parsedPrimary = parseRichM3uPlaylist(primaryFetch.text, 'vmttv', true);
+          epgUrl = parsedPrimary.epgUrl;
+          primaryChannels = parsedPrimary.channels;
+          rawCount += primaryChannels.length;
+          activeSources.push('vmttv');
+        }
+
+        const supplementalLists: Array<ReturnType<typeof parseRichM3uPlaylist>['channels']> = [];
+        SUPPLEMENTAL_PLAYLIST_SOURCES.forEach((src, idx) => {
+          const fetched = suppFetches[idx];
+          if (fetched?.ok) {
+            const parsedSupp = parseRichM3uPlaylist(fetched.text, src.id, true);
+            if (!epgUrl && parsedSupp.epgUrl) epgUrl = parsedSupp.epgUrl;
+            if (parsedSupp.channels.length > 0) {
+              supplementalLists.push(parsedSupp.channels);
+              rawCount += parsedSupp.channels.length;
+              activeSources.push(src.id);
+            }
+          }
+        });
+
+        mergedResult = mergeLiveTvSources({
+          primaryChannels,
+          supplementalLists,
+          includeSeeds: true,
+        });
+      } else {
+        const customFetch = await fetchM3uTextSafe(sourceParam, 9000);
+        if (!customFetch.ok) {
+          return new Response(
+            JSON.stringify({
+              success: false,
+              error: customFetch.error || 'Không tải được danh sách kênh TV.',
+            }),
+            { status: customFetch.status, headers: JSON_HEADERS }
+          );
+        }
+        resolvedSourceUrl = customFetch.finalUrl || sourceParam;
+        const parsedCustom = parseRichM3uPlaylist(customFetch.text, 'custom', false);
+        epgUrl = parsedCustom.epgUrl;
+        rawCount = parsedCustom.channels.length;
+        activeSources.push('custom');
+        mergedResult = mergeLiveTvSources({
+          primaryChannels: parsedCustom.channels,
+          includeSeeds: false,
+        });
       }
 
-      const readRes = await readTextLimited(upstream, 2 * 1024 * 1024);
-      if (!readRes.ok) {
-        return new Response(
-          JSON.stringify({
-            success: false,
-            error: 'Danh sách kênh M3U vượt quá giới hạn 2 MB.',
-          }),
-          { status: readRes.status, headers: JSON_HEADERS }
-        );
-      }
-
-      const text = readRes.text;
-      if (!text.includes('#EXTM3U') && !text.includes('#EXTINF')) {
-        return new Response(
-          JSON.stringify({
-            success: false,
-            error: 'Đường dẫn này không phải định dạng danh sách kênh M3U / M3U8 hợp lệ.',
-          }),
-          { status: 422, headers: JSON_HEADERS }
-        );
-      }
-
-      const parsed = parseM3uPlaylist(text);
-      const epgUrl = parsed.epgUrl;
-      const drmCount = parsed.drmCount;
-      let channels = parsed.channels;
-      if (sourceParam === DEFAULT_PLAYLIST_URL) {
-        channels = [...channels, ...buildGlobalFastTvChannels(channels.length + 1)];
-      }
+      let channels = mergedResult.channels;
       if (hideAdult) {
         channels = channels.filter((ch) => !isAdultTvChannel(ch));
       }
+
+      const drmCount = channels.filter((ch) => ch.isDrm).length;
+      const totalMirrors = channels.reduce((sum, ch) => sum + (ch.mirrors?.length || 1), 0);
 
       const groupCountMap = new Map<string, number>();
       for (const ch of channels) {
@@ -594,8 +536,8 @@ export async function onRequestGet(context: any) {
 
       const groups = Array.from(groupCountMap.entries())
         .sort(([a, ca], [b, cb]) => {
-          const ia = PRIORITY_GROUPS.indexOf(a);
-          const ib = PRIORITY_GROUPS.indexOf(b);
+          const ia = CURATED_GROUP_ORDER.indexOf(a);
+          const ib = CURATED_GROUP_ORDER.indexOf(b);
           if (ia !== -1 && ib !== -1) return ia - ib;
           if (ia !== -1) return -1;
           if (ib !== -1) return 1;
@@ -606,11 +548,13 @@ export async function onRequestGet(context: any) {
       const payload = {
         success: channels.length > 0,
         sourceUrl: sourceParam,
-        resolvedSourceUrl: finalUrl || sourceParam,
+        resolvedSourceUrl,
         epgUrl,
-        totalRaw: channels.length,
+        totalRaw: Math.max(rawCount, channels.length),
         totalPlayable: channels.length,
         totalDrmCount: drmCount,
+        totalMirrors,
+        activeSources,
         groups,
         channels,
       };

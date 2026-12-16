@@ -12,10 +12,13 @@ import {
   Pause,
   Volume2,
   VolumeX,
+  Layers,
 } from 'lucide-react';
 import { TvChannel, TvResolvedStream } from '../types';
 import {
+  buildChannelWithMirror,
   buildTvProxyUrl,
+  getChannelEffectiveMirrors,
   probeChannelDirectInBrowser,
   resolveTvStream,
   resolveTvStreamViaServer,
@@ -32,6 +35,7 @@ interface TvPlayerStageProps {
   isFullscreen?: boolean;
   isMuted: boolean;
   forceProxy: boolean;
+  mirrorIndex?: number;
   reloadNonce: number;
   videoRef: React.RefObject<HTMLVideoElement>;
   onPauseMusic: () => void;
@@ -40,6 +44,7 @@ interface TvPlayerStageProps {
   onToggleMute?: () => void;
   onToggleFullscreen?: () => void;
   onForceProxyRetry: () => void;
+  onMirrorIndexChange?: (nextIdx: number, mode?: 'auto' | 'manual') => void;
   onStatusChange?: (status: TvPlayerStatus) => void;
   onPingUpdate?: (channelId: string, status: 'live' | 'dead', reason?: string) => void;
 }
@@ -50,6 +55,13 @@ function parseClearKeyMap(rawKey?: string): Record<string, string> | null {
   const colonMatch = trimmed.match(/^([0-9a-fA-F]{16,64}):([0-9a-fA-F]{16,64})$/);
   if (colonMatch) {
     return { [colonMatch[1].toLowerCase()]: colonMatch[2].toLowerCase() };
+  }
+  if (trimmed.includes(':') && (trimmed.includes(',') || trimmed.includes(';'))) {
+    const out: Record<string, string> = {};
+    for (const m of trimmed.matchAll(/([0-9a-fA-F]{16,64})\s*:\s*([0-9a-fA-F]{16,64})/g)) {
+      out[m[1].toLowerCase()] = m[2].toLowerCase();
+    }
+    if (Object.keys(out).length > 0) return out;
   }
   if (trimmed.startsWith('{')) {
     try {
@@ -78,6 +90,20 @@ function parseClearKeyMap(rawKey?: string): Record<string, string> | null {
   return null;
 }
 
+function pickPreferredMirrorIndex(
+  channel: TvChannel,
+  requestedIdx: number,
+  preferClearHls: boolean
+): number {
+  const mirrors = getChannelEffectiveMirrors(channel);
+  const safeIdx = ((requestedIdx % mirrors.length) + mirrors.length) % mirrors.length;
+  if (!preferClearHls) return safeIdx;
+  const target = mirrors[safeIdx];
+  if (!target?.isDrm && target?.manifestType !== 'mpd') return safeIdx;
+  const clearHlsIdx = mirrors.findIndex((m) => !m.isDrm && m.manifestType !== 'mpd');
+  return clearHlsIdx >= 0 ? clearHlsIdx : safeIdx;
+}
+
 function supportsNativeHls(video: HTMLVideoElement | null): boolean {
   if (!video) return false;
   return Boolean(
@@ -93,6 +119,7 @@ export const TvPlayerStage: React.FC<TvPlayerStageProps> = ({
   isFullscreen = false,
   isMuted,
   forceProxy,
+  mirrorIndex = 0,
   reloadNonce,
   videoRef,
   onPauseMusic,
@@ -101,12 +128,14 @@ export const TvPlayerStage: React.FC<TvPlayerStageProps> = ({
   onToggleMute,
   onToggleFullscreen,
   onForceProxyRetry,
+  onMirrorIndexChange,
   onStatusChange,
   onPingUpdate,
 }) => {
   const theme = getCarTheme(isLightTheme);
   const [resolvedStream, setResolvedStream] = useState<TvResolvedStream | null>(null);
   const [streamMode, setStreamMode] = useState<'direct' | 'proxy'>('direct');
+  const [displayMirrorIdx, setDisplayMirrorIdx] = useState<number>(0);
   const [isResolving, setIsResolving] = useState<boolean>(false);
   const [isBuffering, setIsBuffering] = useState<boolean>(false);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
@@ -121,6 +150,8 @@ export const TvPlayerStage: React.FC<TvPlayerStageProps> = ({
   const retryTimerRef = useRef<number | null>(null);
   const stallTimerRef = useRef<number | null>(null);
   const activeChannelIdRef = useRef<string | null>(null);
+  const currentMirrorIdxRef = useRef<number>(0);
+  const triedMirrorsRef = useRef<Set<number>>(new Set());
 
   // Theo dõi số lần tự phục hồi chuẩn VLC cho từng phiên phát kênh
   const netRetryCountRef = useRef<number>(0);
@@ -136,8 +167,16 @@ export const TvPlayerStage: React.FC<TvPlayerStageProps> = ({
   onStatusChangeRef.current = onStatusChange;
   const onPingUpdateRef = useRef(onPingUpdate);
   onPingUpdateRef.current = onPingUpdate;
+  const onMirrorIndexChangeRef = useRef(onMirrorIndexChange);
+  onMirrorIndexChangeRef.current = onMirrorIndexChange;
   const isMutedRef = useRef(isMuted);
   isMutedRef.current = isMuted;
+
+  const effectiveMirrors = channel ? getChannelEffectiveMirrors(channel) : [];
+  const activeMirrorObj =
+    effectiveMirrors.length > 0
+      ? effectiveMirrors[displayMirrorIdx % effectiveMirrors.length]
+      : undefined;
 
   useEffect(() => {
     setLogoFailed(false);
@@ -155,10 +194,27 @@ export const TvPlayerStage: React.FC<TvPlayerStageProps> = ({
       isBuffering,
       isResolving,
       streamMode,
-      canSwitchDirect: Boolean(resolvedStream?.directUrl || channel?.url.startsWith('https://')),
+      canSwitchDirect: Boolean(
+        resolvedStream?.directUrl || (activeMirrorObj?.url || channel?.url || '').startsWith('https://')
+      ),
       error: playError,
+      mirrorIndex: displayMirrorIdx,
+      mirrorCount: effectiveMirrors.length,
+      mirrorLabel: activeMirrorObj?.label,
     });
-  }, [isPlaying, isBuffering, isResolving, streamMode, resolvedStream, channel?.url, playError]);
+  }, [
+    isPlaying,
+    isBuffering,
+    isResolving,
+    streamMode,
+    resolvedStream,
+    channel?.url,
+    activeMirrorObj?.url,
+    activeMirrorObj?.label,
+    displayMirrorIdx,
+    effectiveMirrors.length,
+    playError,
+  ]);
 
   const clearTimers = useCallback(() => {
     if (retryTimerRef.current !== null) {
@@ -191,69 +247,123 @@ export const TvPlayerStage: React.FC<TvPlayerStageProps> = ({
     (ch: TvChannel, streamInfo: TvResolvedStream) => Promise<void>
   >(async () => {});
 
-  // Tự phục hồi luồng sống (Giống VLC --http-reconnect): làm mới token trực tiếp -> chuyển Proxy tự động!
+  // Tự phục hồi luồng sống (Giống VLC --http-reconnect):
+  // Làm mới token trực tiếp -> Chuyển Proxy -> Tự nhảy sang Mirror dự phòng kế tiếp!
   const recoverChannelPlayback = useCallback(
-    async (ch: TvChannel, currentInfo: TvResolvedStream): Promise<boolean> => {
+    async (
+      ch: TvChannel,
+      currentInfo: TvResolvedStream,
+      skipCurrentMirror = false
+    ): Promise<boolean> => {
       if (activeChannelIdRef.current !== ch.id) return false;
       const signal = resolveAbortRef.current?.signal;
+      const activeMirrorCh = buildChannelWithMirror(ch, currentMirrorIdxRef.current);
 
-      // Bước 1: Nếu đang chạy Trực tiếp và chưa thử làm mới token -> xin lại token mới ngay từ IP Việt Nam!
-      if (currentInfo.mode === 'direct' && !didTokenRefreshRef.current) {
-        didTokenRefreshRef.current = true;
-        const fresh = await probeChannelDirectInBrowser(ch, signal, 4500);
-        if (signal?.aborted || activeChannelIdRef.current !== ch.id) return true;
-        if (fresh.ok && fresh.finalUrl && fresh.streamType && fresh.finalUrl !== currentInfo.playUrl) {
-          const nextInfo: TvResolvedStream = {
-            mode: 'direct',
-            streamType: fresh.streamType,
-            playUrl: fresh.finalUrl,
-            directUrl: fresh.finalUrl,
-            proxyUrl: buildTvProxyUrl(ch, fresh.finalUrl),
+      if (!skipCurrentMirror) {
+        // Bước 1: Nếu đang chạy Trực tiếp và chưa thử làm mới token -> xin lại token mới ngay từ IP Việt Nam!
+        if (currentInfo.mode === 'direct' && !didTokenRefreshRef.current) {
+          didTokenRefreshRef.current = true;
+          const fresh = await probeChannelDirectInBrowser(activeMirrorCh, signal, 4500);
+          if (signal?.aborted || activeChannelIdRef.current !== ch.id) return true;
+          if (
+            fresh.ok &&
+            fresh.finalUrl &&
+            fresh.streamType &&
+            fresh.finalUrl !== currentInfo.playUrl
+          ) {
+            const nextInfo: TvResolvedStream = {
+              mode: 'direct',
+              streamType: fresh.streamType,
+              playUrl: fresh.finalUrl,
+              directUrl: fresh.finalUrl,
+              proxyUrl: buildTvProxyUrl(activeMirrorCh, fresh.finalUrl),
+            };
+            setResolvedStream(nextInfo);
+            setStreamMode('direct');
+            await attachStreamRef.current(activeMirrorCh, nextInfo);
+            return true;
+          }
+        }
+
+        // Bước 2: Chuyển tự động sang Proxy (nhờ Cloudflare phân giải sạch URL + UA/Referer)
+        if (!didProxyFallbackRef.current) {
+          didProxyFallbackRef.current = true;
+          setStreamMode('proxy');
+          setIsBuffering(true);
+          const viaServer = await resolveTvStreamViaServer(activeMirrorCh, signal, true);
+          if (signal?.aborted || activeChannelIdRef.current !== ch.id) return true;
+
+          const proxyInfo: TvResolvedStream = viaServer.stream || {
+            ...currentInfo,
+            mode: 'proxy',
+            playUrl: currentInfo.proxyUrl || buildTvProxyUrl(activeMirrorCh),
+            proxyUrl: currentInfo.proxyUrl || buildTvProxyUrl(activeMirrorCh),
           };
-          setResolvedStream(nextInfo);
-          setStreamMode('direct');
-          await attachStreamRef.current(ch, nextInfo);
+          setResolvedStream(proxyInfo);
+          setStreamMode('proxy');
+          await attachStreamRef.current(activeMirrorCh, proxyInfo);
           return true;
+        }
+
+        // Bước 3: Nếu đang chạy chế độ Proxy mà rớt sóng giữa chừng -> làm mới luồng Proxy 1 lần
+        if (currentInfo.mode === 'proxy' && !didProxyReconnectRef.current) {
+          didProxyReconnectRef.current = true;
+          setIsBuffering(true);
+          const refreshed = await resolveTvStreamViaServer(activeMirrorCh, signal, true);
+          if (signal?.aborted || activeChannelIdRef.current !== ch.id) return true;
+          if (refreshed.stream) {
+            setResolvedStream(refreshed.stream);
+            setStreamMode('proxy');
+            await attachStreamRef.current(activeMirrorCh, refreshed.stream);
+            return true;
+          }
         }
       }
 
-      // Bước 2: Chuyển tự động sang Proxy (nhờ Cloudflare phân giải sạch URL + UA/Referer)
-      if (!didProxyFallbackRef.current) {
-        didProxyFallbackRef.current = true;
-        setStreamMode('proxy');
-        setIsBuffering(true);
-        const viaServer = await resolveTvStreamViaServer(ch, signal, true);
-        if (signal?.aborted || activeChannelIdRef.current !== ch.id) return true;
+      // Bước 4: Tự động nhảy sang các Mirror dự phòng chưa thử của kênh!
+      const mirrors = getChannelEffectiveMirrors(ch);
+      const canNative = supportsNativeHls(videoRef.current);
+      while (triedMirrorsRef.current.size < mirrors.length) {
+        let nextIdx = -1;
+        for (let offset = 1; offset <= mirrors.length; offset++) {
+          const candidate = (currentMirrorIdxRef.current + offset) % mirrors.length;
+          if (!triedMirrorsRef.current.has(candidate)) {
+            nextIdx = candidate;
+            break;
+          }
+        }
+        if (nextIdx < 0) break;
 
-        const proxyInfo: TvResolvedStream = viaServer.stream || {
-          ...currentInfo,
-          mode: 'proxy',
-          playUrl: currentInfo.proxyUrl || buildTvProxyUrl(ch),
-          proxyUrl: currentInfo.proxyUrl || buildTvProxyUrl(ch),
-        };
-        setResolvedStream(proxyInfo);
-        setStreamMode('proxy');
-        await attachStreamRef.current(ch, proxyInfo);
-        return true;
-      }
+        triedMirrorsRef.current.add(nextIdx);
+        currentMirrorIdxRef.current = nextIdx;
+        setDisplayMirrorIdx(nextIdx);
+        onMirrorIndexChangeRef.current?.(nextIdx, 'auto');
 
-      // Bước 3: Nếu đang chạy chế độ Proxy mà rớt sóng giữa chừng -> làm mới luồng Proxy 1 lần (chống đứng hình 4G!)
-      if (currentInfo.mode === 'proxy' && !didProxyReconnectRef.current) {
-        didProxyReconnectRef.current = true;
+        didTokenRefreshRef.current = false;
+        didProxyFallbackRef.current = false;
+        didProxyReconnectRef.current = false;
         setIsBuffering(true);
-        const refreshed = await resolveTvStreamViaServer(ch, signal, true);
+
+        const nextMirrorCh = buildChannelWithMirror(ch, nextIdx);
+        const { stream } = await resolveTvStream(nextMirrorCh, signal, {
+          forceProxy: false,
+          allowNativeNoCors: canNative,
+        });
         if (signal?.aborted || activeChannelIdRef.current !== ch.id) return true;
-        if (refreshed.stream) {
-          setResolvedStream(refreshed.stream);
-          setStreamMode('proxy');
-          await attachStreamRef.current(ch, refreshed.stream);
+        if (stream) {
+          setResolvedStream(stream);
+          setStreamMode(stream.mode);
+          if (stream.mode === 'proxy') {
+            didProxyFallbackRef.current = true;
+          }
+          await attachStreamRef.current(nextMirrorCh, stream);
           return true;
         }
       }
 
       return false;
     },
-    []
+    [videoRef]
   );
 
   const attachStream = useCallback(
@@ -282,6 +392,7 @@ export const TvPlayerStage: React.FC<TvPlayerStageProps> = ({
           if (shaka?.polyfill?.installAll) shaka.polyfill.installAll();
 
           if (!shaka?.Player?.isBrowserSupported?.()) {
+            if (await recoverChannelPlayback(ch, streamInfo, true)) return;
             setIsBuffering(false);
             setIsPlaying(false);
             setPlayError(
@@ -482,65 +593,140 @@ export const TvPlayerStage: React.FC<TvPlayerStageProps> = ({
 
   attachStreamRef.current = attachStream;
 
-  // Tự động bắt sóng TRỰC TIẾP (giống VLC) -> Tự chuyển Proxy khi cần
+  const startMirrorPlayback = useCallback(
+    (
+      targetChannel: TvChannel,
+      requestedIdx: number,
+      useForceProxy: boolean,
+      resetTriedMirrors: boolean
+    ) => {
+      resolveAbortRef.current?.abort();
+      const controller = new AbortController();
+      resolveAbortRef.current = controller;
+      activeChannelIdRef.current = targetChannel.id;
+
+      const canNative = supportsNativeHls(videoRef.current);
+      const lacksMseClearKey =
+        canNative &&
+        typeof window !== 'undefined' &&
+        typeof window.MediaSource === 'undefined';
+      const mirrors = getChannelEffectiveMirrors(targetChannel);
+      const startIdx = resetTriedMirrors
+        ? pickPreferredMirrorIndex(targetChannel, requestedIdx, lacksMseClearKey)
+        : ((requestedIdx % mirrors.length) + mirrors.length) % mirrors.length;
+
+      currentMirrorIdxRef.current = startIdx;
+      setDisplayMirrorIdx(startIdx);
+      if (startIdx !== requestedIdx) {
+        onMirrorIndexChangeRef.current?.(startIdx, 'auto');
+      }
+
+      if (resetTriedMirrors) {
+        triedMirrorsRef.current = new Set([startIdx]);
+      } else {
+        triedMirrorsRef.current.add(startIdx);
+      }
+
+      didTokenRefreshRef.current = false;
+      didProxyFallbackRef.current = useForceProxy;
+      didProxyReconnectRef.current = false;
+      activeStreamInfoRef.current = null;
+
+      onPauseMusicRef.current();
+      cleanupEngines();
+      if (videoRef.current) {
+        try {
+          videoRef.current.pause();
+          videoRef.current.removeAttribute('src');
+          videoRef.current.load();
+        } catch {}
+      }
+
+      setIsResolving(true);
+      setIsBuffering(true);
+      setIsPlaying(false);
+      setPlayError(null);
+      setResolvedStream(null);
+
+      (async () => {
+        let curIdx = startIdx;
+        let activeMirrorCh = buildChannelWithMirror(targetChannel, curIdx);
+        let { stream, error } = await resolveTvStream(activeMirrorCh, controller.signal, {
+          forceProxy: useForceProxy,
+          allowNativeNoCors: canNative,
+        });
+
+        // Nếu mirror đầu tiên không phản hồi -> tự động dò tiếp các mirror dự phòng trước khi báo lỗi!
+        while (
+          !stream &&
+          !controller.signal.aborted &&
+          activeChannelIdRef.current === targetChannel.id &&
+          triedMirrorsRef.current.size < mirrors.length
+        ) {
+          let nextIdx = -1;
+          for (let offset = 1; offset <= mirrors.length; offset++) {
+            const candidate = (curIdx + offset) % mirrors.length;
+            if (!triedMirrorsRef.current.has(candidate)) {
+              nextIdx = candidate;
+              break;
+            }
+          }
+          if (nextIdx < 0) break;
+          curIdx = nextIdx;
+          triedMirrorsRef.current.add(curIdx);
+          currentMirrorIdxRef.current = curIdx;
+          setDisplayMirrorIdx(curIdx);
+          onMirrorIndexChangeRef.current?.(curIdx, 'auto');
+
+          activeMirrorCh = buildChannelWithMirror(targetChannel, curIdx);
+          const nextAttempt = await resolveTvStream(activeMirrorCh, controller.signal, {
+            forceProxy: false,
+            allowNativeNoCors: canNative,
+          });
+          stream = nextAttempt.stream;
+          error = nextAttempt.error;
+        }
+
+        if (controller.signal.aborted || activeChannelIdRef.current !== targetChannel.id) return;
+
+        setIsResolving(false);
+        if (!stream) {
+          setIsBuffering(false);
+          setPlayError(error || 'Kênh hiện không phát sóng hoặc đang gián đoạn.');
+          onPingUpdateRef.current?.(targetChannel.id, 'dead', error || 'Offline');
+          return;
+        }
+
+        setResolvedStream(stream);
+        setStreamMode(stream.mode);
+        if (stream.mode === 'proxy') {
+          didProxyFallbackRef.current = true;
+        }
+        await attachStream(activeMirrorCh, stream);
+      })();
+    },
+    [attachStream, cleanupEngines, videoRef]
+  );
+
+  // Tự động bắt sóng TRỰC TIẾP -> Tự chuyển Proxy -> Tự nhảy Mirror dự phòng khi đổi kênh / tải lại
   useEffect(() => {
     if (!channel) return;
-
-    resolveAbortRef.current?.abort();
-    const controller = new AbortController();
-    resolveAbortRef.current = controller;
-    activeChannelIdRef.current = channel.id;
-    didTokenRefreshRef.current = false;
-    didProxyFallbackRef.current = forceProxy;
-    didProxyReconnectRef.current = false;
-    activeStreamInfoRef.current = null;
-
-    onPauseMusicRef.current();
-    cleanupEngines();
-    if (videoRef.current) {
-      try {
-        videoRef.current.pause();
-        videoRef.current.removeAttribute('src');
-        videoRef.current.load();
-      } catch {}
-    }
-
-    setIsResolving(true);
-    setIsBuffering(true);
-    setIsPlaying(false);
-    setPlayError(null);
-    setResolvedStream(null);
-
-    const canNative = supportsNativeHls(videoRef.current);
-
-    (async () => {
-      const { stream, error } = await resolveTvStream(channel, controller.signal, {
-        forceProxy,
-        allowNativeNoCors: canNative,
-      });
-      if (controller.signal.aborted || activeChannelIdRef.current !== channel.id) return;
-
-      setIsResolving(false);
-      if (!stream) {
-        setIsBuffering(false);
-        setPlayError(error || 'Kênh hiện không phát sóng hoặc đang gián đoạn.');
-        onPingUpdateRef.current?.(channel.id, 'dead', error || 'Offline');
-        return;
-      }
-
-      setResolvedStream(stream);
-      setStreamMode(stream.mode);
-      if (stream.mode === 'proxy') {
-        didProxyFallbackRef.current = true;
-      }
-      await attachStream(channel, stream);
-    })();
-
+    const isNewChannel = activeChannelIdRef.current !== channel.id;
+    const initialIdx = isNewChannel ? 0 : currentMirrorIdxRef.current;
+    startMirrorPlayback(channel, initialIdx, forceProxy, isNewChannel);
     return () => {
-      controller.abort();
+      resolveAbortRef.current?.abort();
       clearTimers();
     };
-  }, [channel, forceProxy, reloadNonce, cleanupEngines, clearTimers, attachStream, videoRef]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [channel?.id, forceProxy, reloadNonce]);
+
+  // Đổi mirror tức thì khi người dùng chủ động bấm nút "Nguồn 1/N" (bỏ qua nếu là echo từ auto-failover)
+  useEffect(() => {
+    if (!channel) return;
+    if (mirrorIndex === currentMirrorIdxRef.current) return;
+    startMirrorPlayback(channel, mirrorIndex, forceProxy, false);
+  }, [channel, mirrorIndex, forceProxy, startMirrorPlayback]);
 
   // Dọn dẹp triệt để khi unmount (không ngốn 4G ngầm!)
   useEffect(() => {
@@ -690,11 +876,13 @@ export const TvPlayerStage: React.FC<TvPlayerStageProps> = ({
 
       {/* Giao diện Radio Studio (VOV Giao thông / VOV1 / VOH FM) */}
       {channel?.isRadio && !playError && (
-        <div
+        <button
+          type="button"
           onClick={handleTogglePlay}
-          className={`absolute inset-0 flex flex-col items-center justify-center ${
+          aria-label={isPlaying ? `Tạm dừng phát thanh ${channel.name}` : `Phát thanh ${channel.name}`}
+          className={`absolute inset-0 w-full h-full flex flex-col items-center justify-center ${
             compact ? 'gap-1.5 p-2.5' : 'gap-3 p-4'
-          } text-center cursor-pointer ${
+          } text-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
             isLightTheme
               ? 'bg-gradient-to-br from-emerald-50 via-sky-50 to-slate-100'
               : 'bg-gradient-to-br from-slate-900 via-[#0a1628] to-emerald-950/60'
@@ -735,7 +923,7 @@ export const TvPlayerStage: React.FC<TvPlayerStageProps> = ({
               }`}
             >
               {isPlaying
-                ? '📻 Đang phát thanh trực tiếp...'
+                ? 'Đang phát thanh trực tiếp...'
                 : isBuffering || isResolving
                 ? 'Đang bắt sóng Radio...'
                 : 'Chạm để tiếp tục phát'}
@@ -749,13 +937,13 @@ export const TvPlayerStage: React.FC<TvPlayerStageProps> = ({
                   height: isPlaying ? `${h}%` : '22%',
                   animationDelay: `${i * 110}ms`,
                 }}
-                className={`w-1.5 rounded-full transition-all ${
+                className={`w-1.5 rounded-full transition-opacity ${
                   isLightTheme ? 'bg-emerald-600' : 'bg-emerald-400'
-                } ${isPlaying ? 'animate-pulse' : 'opacity-40'}`}
+                } ${isPlaying ? 'opacity-100' : 'opacity-40'}`}
               />
             ))}
           </div>
-        </div>
+        </button>
       )}
 
       {/* Đang tải luồng */}
@@ -846,6 +1034,22 @@ export const TvPlayerStage: React.FC<TvPlayerStageProps> = ({
                   {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
                 </button>
               )}
+              {effectiveMirrors.length > 1 && onMirrorIndexChange && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onMirrorIndexChange((displayMirrorIdx + 1) % effectiveMirrors.length, 'manual');
+                  }}
+                  aria-label={`Đổi nguồn phát dự phòng (${displayMirrorIdx + 1}/${effectiveMirrors.length})`}
+                  className="h-9 px-3 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-extrabold flex items-center gap-1.5 active:scale-95 transition"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>
+                    Nguồn {displayMirrorIdx + 1}/{effectiveMirrors.length}
+                  </span>
+                </button>
+              )}
             </div>
           </div>
         </>
@@ -879,6 +1083,20 @@ export const TvPlayerStage: React.FC<TvPlayerStageProps> = ({
             {playError}
           </p>
           <div className="flex flex-wrap items-center justify-center gap-1.5">
+            {channel && effectiveMirrors.length > 1 && onMirrorIndexChange && (
+              <button
+                type="button"
+                onClick={() =>
+                  onMirrorIndexChange((displayMirrorIdx + 1) % effectiveMirrors.length, 'manual')
+                }
+                className="min-h-[32px] px-3 rounded-full bg-emerald-400 text-slate-950 font-black text-[11px] flex items-center gap-1 active:scale-95 transition"
+              >
+                <Layers className="w-3 h-3" />
+                <span>
+                  Đổi nguồn ({displayMirrorIdx + 1}/{effectiveMirrors.length})
+                </span>
+              </button>
+            )}
             {channel && (
               <button
                 type="button"

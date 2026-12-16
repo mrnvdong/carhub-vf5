@@ -26,6 +26,13 @@ import {
   GLOBAL_FAST_SPORTS_GROUP,
   resolveGlobalFastFootballStreams,
 } from '../functions/_lib/freeGlobalSports.ts';
+import {
+  canonicalChannelKey,
+  mergeLiveTvSources,
+  parseRichM3uPlaylist,
+  SUPPLEMENTAL_PLAYLIST_SOURCES,
+  VERIFIED_SEEDS,
+} from '../functions/_lib/liveTvAggregator.ts';
 import { isSafePublicHttpUrl } from '../functions/_lib/security.ts';
 
 test('AdultContentFilter blocks raw JSON 18+ categories, JAV codes, disguised titles, and adult queries', () => {
@@ -279,4 +286,134 @@ test('Note 8 movie CDN speed telemetry ranks fast Direct HLS servers above slow 
   assert.equal(sorted[0].serverName, '⚡ KKPhim • Vietsub');
   assert.equal(sorted[1].serverName, '🍿 VSMov • Vietsub #1');
   assert.equal(sorted[2].serverName, '🎞️ NguonC • Embed');
+});
+
+test('LiveTvAggregator merges 48 official VN seeds + vmttv + 5 supplemental lists with CarPlay HLS priority, VTV10 guard & ClearKey pooling', () => {
+  assert.equal(VERIFIED_SEEDS.length, 48);
+  assert.equal(SUPPLEMENTAL_PLAYLIST_SOURCES.length, 5);
+  for (const seed of VERIFIED_SEEDS) {
+    assert.ok(seed.urls.length >= 1);
+    for (const u of seed.urls) {
+      assert.equal(isSafePublicHttpUrl(u), true, `Unsafe seed URL on ${seed.id}: ${u}`);
+    }
+  }
+
+  const sampleVmttv = [
+    '#EXTM3U url-tvg="https://lichphatsong.io.vn/epg.xml"',
+    '#EXTINF:-1 tvg-id="vtv1" tvg-logo="https://cdn.example.com/vtv1.png" group-title="VTV, Quốc gia",VTV1 (1080p)',
+    '#KODIPROP:inpustream.adaptive.manifest_type=mpd',
+    '#KODIPROP:inpustream.adaptive.license_type=clearkey',
+    '#KODIPROP:inpustream.adaptive.license_key=11111111111111111111111111111111:22222222222222222222222222222222',
+    'https://vmttv.dpdns.org/vtv1/manifest.mpd',
+    '#EXTINF:-1 tvg-id="360c1" group-title="Sự Kiện TV360",360 C1 HD',
+    '#KODIPROP:inputstream.adaptive.license_type=clearkey',
+    '#KODIPROP:inputstream.adaptive.license_key=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+    'https://vtvprime.vn/live/c1_node1.mpd',
+    '#EXTINF:-1 tvg-id="360c1" group-title="Sự Kiện TV360",360 C1 FHD',
+    '#KODIPROP:inputstream.adaptive.license_type=clearkey',
+    '#KODIPROP:inputstream.adaptive.license_key=cccccccccccccccccccccccccccccccc:dddddddddddddddddddddddddddddddd',
+    'https://vtvprime.vn/live/c1_node2.mpd',
+    '#EXTINF:-1 group-title="Địa phương",Dead Stub Proxy',
+    'https://vmttv.dpdns.org/dead/stub.m3u8',
+    '#EXTINF:-1 group-title="Sự Kiện TV360",TV360+ 1',
+    'https://vmttv.dpdns.org/tv360plus1/index.m3u8',
+    '#EXTINF:-1 group-title="Radio",VOV Giao thông Hà Nội',
+    'https://str.vov.gov.vn/vovlive/vovGTHN.sdp_aac/chunklist_w987654.m3u8',
+  ].join('\n');
+
+  const sampleSupplemental = [
+    '#EXTM3U',
+    '#EXTINF:-1 group-title="VTV",VTV6 HD',
+    'https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv6/master.m3u8',
+    '#EXTINF:-1 group-title="HTV",HTV7 (720p)',
+    'https://cdn.htv-mirror.example.com/htv7/index.m3u8|User-Agent=VLC%2F3.0.20&Referer=https%3A%2F%2Fhtv.com.vn%2F',
+    '#EXTINF:-1 group-title="SCTV",SCTV 6 - Kênh Phim 360 HD',
+    'https://cdn.sctv-mirror.example.com/sctv6/index.m3u8',
+    '#EXTINF:-1 group-title="ISP Multicast",VTV1 Multicast',
+    'http://123.30.1.1:8080/udp/232.84.1.1:1234',
+  ].join('\n');
+
+  const parsedPrimary = parseRichM3uPlaylist(sampleVmttv, 'vmttv', true);
+  assert.equal(parsedPrimary.epgUrl, 'https://lichphatsong.io.vn/epg.xml');
+  const parsedSupp = parseRichM3uPlaylist(sampleSupplemental, 'iptv-org', true);
+
+  // Multicast /udp/ must be dropped
+  assert.equal(
+    parsedSupp.channels.some((c) => c.url.includes('/udp/')),
+    false
+  );
+
+  const merged = mergeLiveTvSources({
+    primaryChannels: parsedPrimary.channels,
+    supplementalLists: [parsedSupp.channels],
+    includeSeeds: true,
+  });
+
+  // 1. VTV1 merges seeds + vmttv MPD into 1 channel, with clear official vtvdigital HLS ranked #1 (CarPlay safe!)
+  const vtv1 = merged.channels.find((c) => c.id === 'vtv1');
+  assert.ok(vtv1);
+  assert.equal(vtv1.manifestType, 'hls');
+  assert.equal(vtv1.isDrm, false);
+  assert.ok(vtv1.url.includes('vtvdigital.vn/manifest/vtv1'));
+  assert.equal(vtv1.logo, 'https://cdn.example.com/vtv1.png');
+  assert.ok(vtv1.mirrors.length >= 4);
+  assert.equal(
+    vtv1.mirrors.some((m) => m.manifestType === 'mpd' && Boolean(m.clearKey)),
+    true
+  );
+
+  // 2. Legacy vtvdigital.vn/manifest/vtv6 is routed strictly to vtv10, never polluting vtv6!
+  const vtv6 = merged.channels.find((c) => c.id === 'vtv6');
+  const vtv10 = merged.channels.find((c) => c.id === 'vtv10');
+  assert.ok(vtv6);
+  assert.ok(vtv10);
+  assert.equal(
+    vtv6.mirrors.some((m) => m.url.includes('vtvdigital.vn/manifest/vtv6')),
+    false
+  );
+  assert.equal(
+    vtv10.mirrors.some((m) => m.url.includes('vtvdigital.vn/manifest/vtv6')),
+    true
+  );
+
+  // 3. Kodi pipe headers (User-Agent + Referer) are preserved onto HTV7 backup mirror
+  const htv7 = merged.channels.find((c) => c.id === 'htv7');
+  assert.ok(htv7);
+  assert.equal(htv7.mirrors.length, 2);
+  const pipeMirror = htv7.mirrors.find((m) => m.url.includes('htv-mirror.example.com'));
+  assert.ok(pipeMirror);
+  assert.equal(pipeMirror.ua, 'VLC/3.0.20');
+  assert.equal(pipeMirror.referer, 'https://htv.com.vn/');
+
+  // 4. ClearKeys across multi-CDN DASH mirrors of 360 C1 are pooled into one combined JSON map
+  const c1 = merged.channels.find((c) => c.id === '360c1');
+  assert.ok(c1);
+  assert.equal(c1.mirrors.length, 2);
+  const pooled = JSON.parse(c1.clearKey || '{}');
+  assert.equal(pooled['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'], 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
+  assert.equal(pooled['cccccccccccccccccccccccccccccccc'], 'dddddddddddddddddddddddddddddddd');
+
+  // 5. SCTV6 - FIM360 seed merges cleanly with "SCTV 6 - Kênh Phim 360 HD" without splitting
+  const sctv6 = merged.channels.find((c) => c.id === 'sctv6');
+  assert.ok(sctv6);
+  assert.equal(sctv6.name, 'SCTV6 - FIM360');
+  assert.equal(sctv6.mirrors.length, 3);
+  assert.equal(
+    merged.channels.filter((c) => c.id.startsWith('sctv6')).length,
+    1
+  );
+
+  // 6. Dead single-link non-DRM vmttv.dpdns.org stub is hidden, while TV360+ plain HLS & Wowza VOV Radio survive
+  assert.equal(
+    merged.channels.some((c) => c.name === 'Dead Stub Proxy'),
+    false
+  );
+  assert.equal(
+    merged.channels.some((c) => c.id === 'tv360+1'),
+    true
+  );
+  const vov = merged.channels.find((c) => c.id === canonicalChannelKey('VOV Giao thông Hà Nội'));
+  assert.ok(vov);
+  assert.equal(vov.isRadio, true);
+  assert.ok(vov.url.endsWith('/playlist.m3u8'));
 });

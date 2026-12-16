@@ -21,6 +21,7 @@ import {
   Wifi,
   Activity,
   Square,
+  Layers,
 } from 'lucide-react';
 import { TvPingResult } from '../types';
 import { DEFAULT_TV_PLAYLIST_URL } from '../services/tv';
@@ -149,6 +150,8 @@ export const TvLiveView: React.FC<TvLiveViewProps> = ({
     cancelPing,
     isMuted,
     toggleMute,
+    activeMirrorIndex,
+    cycleMirror,
     reloadStream,
     switchStreamMode,
     playerStatus,
@@ -382,9 +385,9 @@ export const TvLiveView: React.FC<TvLiveViewProps> = ({
               </div>
               <p className={`text-[0.68rem] font-semibold truncate hidden sm:block short:hidden ${theme.textSub}`}>
                 {activeChannel
-                  ? `${activeChannel.group} • ${
-                      playerStatus.streamMode === 'proxy' ? 'Proxy' : 'CDN trực tiếp'
-                    }`
+                  ? `${activeChannel.group}${
+                      playerStatus.mirrorLabel ? ` • ${playerStatus.mirrorLabel}` : ''
+                    } • ${playerStatus.streamMode === 'proxy' ? 'Proxy' : 'CDN trực tiếp'}`
                   : 'Chọn kênh bên phải để phát ngay'}
               </p>
             </div>
@@ -404,6 +407,23 @@ export const TvLiveView: React.FC<TvLiveViewProps> = ({
                 }`}
               >
                 <Star className={`w-4 h-4 ${isCurrentFav ? 'fill-slate-950' : ''}`} />
+              </button>
+            )}
+
+            {activeChannel && (activeChannel.mirrors?.length || 0) > 1 && (
+              <button
+                type="button"
+                onClick={cycleMirror}
+                aria-label={`Đổi luồng dự phòng (${activeMirrorIndex + 1}/${activeChannel.mirrors!.length})`}
+                title={`Đang phát ${
+                  playerStatus.mirrorLabel || `Nguồn #${activeMirrorIndex + 1}`
+                } — Chạm để đổi sang luồng dự phòng kế tiếp`}
+                className={`h-9 px-2.5 rounded-xl border text-xs font-extrabold whitespace-nowrap flex items-center gap-1 active:scale-95 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${theme.iconBtn}`}
+              >
+                <Layers className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {activeMirrorIndex + 1}/{activeChannel.mirrors!.length}
+                </span>
               </button>
             )}
 
@@ -665,7 +685,10 @@ export const TvLiveView: React.FC<TvLiveViewProps> = ({
                 <span>Nguồn danh sách M3U / M3U8</span>
                 {playlist && (
                   <span className={`font-mono text-[0.7rem] ${theme.textMuted}`}>
-                    Đủ {playlist.totalPlayable} kênh
+                    {playlist.totalPlayable} kênh
+                    {playlist.totalMirrors && playlist.totalMirrors > playlist.totalPlayable
+                      ? ` • ${playlist.totalMirrors} luồng`
+                      : ''}
                     {playlist.totalDrmCount > 0 ? ` (${playlist.totalDrmCount} MPD)` : ''}
                   </span>
                 )}
@@ -845,6 +868,17 @@ export const TvLiveView: React.FC<TvLiveViewProps> = ({
                             className={`flex items-center gap-1 text-xs font-semibold mt-0.5 ${theme.textMuted}`}
                           >
                             <span className="truncate">{ch.group}</span>
+                            {(ch.mirrors?.length || 0) > 1 && (
+                              <span
+                                className={`px-1 rounded text-[0.65rem] font-bold shrink-0 ${
+                                  isLightTheme
+                                    ? 'bg-sky-100 text-sky-800'
+                                    : 'bg-sky-500/20 text-sky-300'
+                                }`}
+                              >
+                                {ch.mirrors!.length} nguồn
+                              </span>
+                            )}
                             {ch.isRadio && (
                               <span
                                 className={`px-1 rounded text-[0.65rem] font-bold shrink-0 ${

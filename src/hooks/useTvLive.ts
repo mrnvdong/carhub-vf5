@@ -1,6 +1,11 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { TvChannel, TvPingResult, TvPlaylistData } from '../types';
-import { DEFAULT_TV_PLAYLIST_URL, fetchTvPlaylist, pingTvChannelsBatch } from '../services/tv';
+import {
+  DEFAULT_TV_PLAYLIST_URL,
+  fetchTvPlaylist,
+  getChannelEffectiveMirrors,
+  pingTvChannelsBatch,
+} from '../services/tv';
 
 export interface TvPlayerStatus {
   isPlaying: boolean;
@@ -9,6 +14,9 @@ export interface TvPlayerStatus {
   streamMode: 'direct' | 'proxy';
   canSwitchDirect: boolean;
   error: string | null;
+  mirrorIndex?: number;
+  mirrorCount?: number;
+  mirrorLabel?: string;
 }
 
 const POPULAR_CHANNEL_PATTERNS: RegExp[] = [
@@ -22,16 +30,22 @@ const POPULAR_CHANNEL_PATTERNS: RegExp[] = [
   /^voh\s*fm\s*99\.9/i,
   /^htv\s*7\b/i,
   /^htv\s*9\b/i,
+  /^on\s*sports\s*hd\b|^on\s*sports\b/i,
+  /^on\s*football\b/i,
+  /^thvl\s*1\b/i,
+  /^thvl\s*2\b/i,
+  /^sctv\s*6\b/i,
+  /^sctv\s*14\b/i,
   /^vtv\s*5\b/i,
-  /^vtv\s*7\b/i,
   /^vtv\s*8\b/i,
   /^vtv\s*9\b/i,
+  /^vtv\s*10\b/i,
+  /^fifa\+\b/i,
+  /^bein\s*sports\s*xtra\b/i,
+  /^red\s*bull\s*tv\b/i,
   /^360\s*c1/i,
   /^360\s*bundesliga/i,
-  /^on\s*sports\b/i,
-  /^sctv\s*1\b/i,
-  /^htv\s*1\b/i,
-  /^tvb\s*việt\s*nam/i,
+  /^htv\s*2\b/i,
 ];
 
 const PING_TTL_MS = 5 * 60 * 1000; // Cache kết quả ping 5 phút
@@ -72,6 +86,9 @@ export interface TvLiveController {
   isMuted: boolean;
   toggleMute: () => void;
   forceProxy: boolean;
+  activeMirrorIndex: number;
+  cycleMirror: () => void;
+  handleMirrorIndexChange: (nextIdx: number, mode?: 'auto' | 'manual') => void;
   reloadNonce: number;
   reloadStream: () => void;
   forceProxyRetry: () => void;
@@ -131,6 +148,9 @@ export function useTvLive(
   const videoRef = useRef<HTMLVideoElement>(null);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [forceProxy, setForceProxy] = useState<boolean>(false);
+  const [activeMirrorIndex, setActiveMirrorIndex] = useState<number>(0);
+  const activeMirrorIndexRef = useRef<number>(0);
+  activeMirrorIndexRef.current = activeMirrorIndex;
   const [reloadNonce, setReloadNonce] = useState<number>(0);
   const [playerStatus, setPlayerStatus] = useState<TvPlayerStatus>({
     isPlaying: false,
@@ -148,6 +168,7 @@ export function useTvLive(
 
   useEffect(() => {
     setForceProxy(false);
+    setActiveMirrorIndex(0);
   }, [activeChannel?.id]);
 
   useEffect(() => {
@@ -183,7 +204,10 @@ export function useTvLive(
       setPlaylistError(null);
       setPingMap({});
       setActiveChannel((prev) => {
-        if (prev && data.channels.some((c) => c.url === prev.url)) return prev;
+        if (prev) {
+          const same = data.channels.find((c) => c.id === prev.id || c.url === prev.url);
+          if (same) return same;
+        }
         try {
           const lastName = localStorage.getItem('carhub_tv_last_channel');
           if (lastName) {
@@ -241,13 +265,20 @@ export function useTvLive(
         picked.push(found);
       }
     }
-    if (picked.length < 20) {
+    if (picked.length < 24) {
       for (const ch of playlist.channels) {
         if (used.has(ch.id)) continue;
-        if (ch.group === 'VTV' || ch.group === 'Radio' || ch.group === 'HTV') {
+        if (
+          ch.group === 'VTV' ||
+          ch.group === 'Radio' ||
+          ch.group === 'HTV & HTVC' ||
+          ch.group === 'HTV' ||
+          ch.group === 'VTVcab' ||
+          ch.group === 'SCTV'
+        ) {
           used.add(ch.id);
           picked.push(ch);
-          if (picked.length >= 26) break;
+          if (picked.length >= 28) break;
         }
       }
     }
@@ -346,6 +377,34 @@ export function useTvLive(
     setReloadNonce((n) => n + 1);
   }, []);
 
+  const handleMirrorIndexChange = useCallback(
+    (nextIdx: number, mode: 'auto' | 'manual' = 'manual') => {
+      const ch = activeChannelRef.current;
+      if (!ch) return;
+      const mirrors = getChannelEffectiveMirrors(ch);
+      if (mirrors.length <= 1) return;
+      const safeIdx = ((nextIdx % mirrors.length) + mirrors.length) % mirrors.length;
+      setActiveMirrorIndex(safeIdx);
+      if (mode === 'manual') {
+        setForceProxy(false);
+        const label = mirrors[safeIdx]?.label || `Nguồn #${safeIdx + 1}`;
+        onNotifyToastRef.current?.(
+          `🔀 Đổi sang Nguồn ${safeIdx + 1}/${mirrors.length} (${label})`
+        );
+      }
+    },
+    []
+  );
+
+  const cycleMirror = useCallback(() => {
+    const ch = activeChannelRef.current;
+    if (!ch) return;
+    const mirrors = getChannelEffectiveMirrors(ch);
+    if (mirrors.length <= 1) return;
+    const nextIdx = (activeMirrorIndexRef.current + 1) % mirrors.length;
+    handleMirrorIndexChange(nextIdx, 'manual');
+  }, [handleMirrorIndexChange]);
+
   const switchStreamMode = useCallback(() => {
     if (!activeChannelRef.current) return;
     const curStatus = playerStatusRef.current;
@@ -426,6 +485,9 @@ export function useTvLive(
       isMuted,
       toggleMute,
       forceProxy,
+      activeMirrorIndex,
+      cycleMirror,
+      handleMirrorIndexChange,
       reloadNonce,
       reloadStream,
       forceProxyRetry,
@@ -456,6 +518,9 @@ export function useTvLive(
       isMuted,
       toggleMute,
       forceProxy,
+      activeMirrorIndex,
+      cycleMirror,
+      handleMirrorIndexChange,
       reloadNonce,
       reloadStream,
       forceProxyRetry,

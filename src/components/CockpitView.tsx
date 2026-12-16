@@ -1979,6 +1979,20 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
+                      {tv.activeChannel && (tv.activeChannel.mirrors?.length || 0) > 1 && (
+                        <button
+                          type="button"
+                          onClick={tv.cycleMirror}
+                          aria-label={`Đổi luồng dự phòng (${tv.activeMirrorIndex + 1}/${tv.activeChannel.mirrors!.length})`}
+                          title="Đổi sang luồng dự phòng kế tiếp"
+                          className={`h-9 px-2 rounded-xl border text-[0.72rem] font-extrabold whitespace-nowrap flex items-center gap-1 active:scale-90 transition ${theme.iconBtn}`}
+                        >
+                          <span>
+                            Nguồn {tv.activeMirrorIndex + 1}/{tv.activeChannel.mirrors!.length}
+                          </span>
+                        </button>
+                      )}
+
                       {tv.activeChannel && (
                         <button
                           type="button"
@@ -2394,9 +2408,13 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(
                           <p className={`text-[0.7rem] font-semibold truncate mt-0.5 vshort:hidden ${theme.textSub}`}>
                             {tv.activeChannel
                               ? `${tv.activeChannel.group}${
-                                  tv.activeChannel.manifestType === 'mpd' ? ' • MPD' : ''
+                                  (tv.activeChannel.mirrors?.length || 0) > 1
+                                    ? ` • Nguồn ${tv.activeMirrorIndex + 1}/${tv.activeChannel.mirrors!.length}`
+                                    : tv.activeChannel.manifestType === 'mpd'
+                                    ? ' • MPD'
+                                    : ''
                                 } • ${tv.playerStatus.streamMode === 'proxy' ? 'Proxy' : 'CDN'}`
-                              : '524 kênh TV & Radio sẵn sàng'}
+                              : `${tv.playlist?.totalPlayable || 400} kênh TV & Radio đa nguồn sẵn sàng`}
                           </p>
                         </div>
 

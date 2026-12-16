@@ -310,6 +310,12 @@ export function buildGlobalFastTvChannels(startIdx = 1000) {
     isVod: false,
     isDrm: false,
     manifestType: 'hls' as const,
+    mirrors: spec.mirrors.map((u, mIdx) => ({
+      url: u,
+      label: mIdx === 0 ? 'FAST Chính' : `FAST #${mIdx + 1}`,
+      isDrm: false,
+      manifestType: 'hls' as const,
+    })),
   }));
 }
 

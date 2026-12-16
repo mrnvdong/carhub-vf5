@@ -2750,6 +2750,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               isFullscreen={Boolean(showTvInPage && isTvPageFullscreen)}
               isMuted={tvController.isMuted}
               forceProxy={tvController.forceProxy}
+              mirrorIndex={tvController.activeMirrorIndex}
               reloadNonce={tvController.reloadNonce}
               videoRef={tvController.videoRef}
               onPauseMusic={pauseAllMusicForTv}
@@ -2758,6 +2759,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               onToggleMute={tvController.toggleMute}
               onToggleFullscreen={handleToggleTvFullscreen}
               onForceProxyRetry={tvController.forceProxyRetry}
+              onMirrorIndexChange={tvController.handleMirrorIndexChange}
               onStatusChange={tvController.setPlayerStatus}
               onPingUpdate={tvController.markChannelLiveState}
             />

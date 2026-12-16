@@ -1,7 +1,39 @@
-import { TvChannel, TvPingResult, TvPlaylistData, TvResolvedStream } from '../types';
+import { TvChannel, TvPingResult, TvPlaylistData, TvResolvedStream, TvStreamMirror } from '../types';
 import { loadHideAdultContent } from '../utils/adultFilter';
 
 export const DEFAULT_TV_PLAYLIST_URL = 'https://tinyurl.com/vmt47';
+
+export function getChannelEffectiveMirrors(channel: TvChannel): TvStreamMirror[] {
+  if (Array.isArray(channel.mirrors) && channel.mirrors.length > 0) {
+    return channel.mirrors;
+  }
+  return [
+    {
+      url: channel.url,
+      label: 'Mặc định',
+      ua: channel.ua,
+      referer: channel.referer,
+      isDrm: channel.isDrm,
+      manifestType: channel.manifestType,
+      clearKey: channel.clearKey,
+    },
+  ];
+}
+
+export function buildChannelWithMirror(channel: TvChannel, mirrorIndex: number): TvChannel {
+  const mirrors = getChannelEffectiveMirrors(channel);
+  const safeIdx = ((mirrorIndex % mirrors.length) + mirrors.length) % mirrors.length;
+  const m = mirrors[safeIdx];
+  return {
+    ...channel,
+    url: m.url,
+    ua: m.ua,
+    referer: m.referer,
+    isDrm: Boolean(m.isDrm),
+    manifestType: m.manifestType || (m.isDrm ? 'mpd' : 'hls'),
+    clearKey: m.clearKey,
+  };
+}
 
 export function buildTvProxyUrl(channel: TvChannel, targetUrl?: string): string {
   const params = new URLSearchParams();
@@ -12,12 +44,13 @@ export function buildTvProxyUrl(channel: TvChannel, targetUrl?: string): string 
   return `/api/tv?${params.toString()}`;
 }
 
-const TV_PLAYLIST_CACHE_KEY = 'carhub_tv_playlist_cache_v2';
+const TV_PLAYLIST_CACHE_KEY = 'carhub_tv_playlist_cache_v3';
 const TV_PLAYLIST_CACHE_TTL_MS = 30 * 60 * 1000;
 
 export function clearTvPlaylistCache(): void {
   try {
     localStorage.removeItem('carhub_tv_playlist_cache_v1');
+    localStorage.removeItem('carhub_tv_playlist_cache_v2');
     localStorage.removeItem(TV_PLAYLIST_CACHE_KEY);
   } catch {}
 }
@@ -71,6 +104,9 @@ export async function fetchTvPlaylist(
       totalRaw: Number(json.totalRaw || json.channels.length),
       totalPlayable: Number(json.totalPlayable || json.channels.length),
       totalDrmCount: Number(json.totalDrmCount || 0),
+      totalMirrors:
+        typeof json.totalMirrors === 'number' ? json.totalMirrors : json.channels.length,
+      activeSources: Array.isArray(json.activeSources) ? json.activeSources : undefined,
       groups: Array.isArray(json.groups) ? json.groups : [],
       channels: json.channels as TvChannel[],
     };
@@ -379,6 +415,22 @@ export async function pingTvChannelsBatch(
       } else if (res.corsOrMixedError || (res.httpStatus === 403 && Boolean(ch.ua))) {
         // Có thể chạy được qua Proxy (HTTP redirect / CORS / UA riêng) -> kiểm chứng bằng server
         needServerPing.push(ch);
+      } else if ((ch.mirrors?.length || 0) > 1) {
+        // Nếu mirror #1 gián đoạn tạm thời nhưng kênh có mirror dự phòng -> kiểm tra tiếp mirror #2 trước khi báo Off
+        const backupCh = buildChannelWithMirror(ch, 1);
+        if (backupCh.url.startsWith('https://') && !backupCh.referer) {
+          const backupRes = await probeChannelDirectInBrowser(backupCh, signal, 3200);
+          if (signal?.aborted) return {};
+          if (backupRes.ok) {
+            merged[ch.id] = {
+              status: 'live',
+              latencyMs: backupRes.latencyMs,
+              checkedAt,
+            };
+            continue;
+          }
+        }
+        needServerPing.push(ch);
       } else {
         merged[ch.id] = {
           status: 'dead',
@@ -401,6 +453,7 @@ export async function pingTvChannelsBatch(
             url: c.url,
             ua: c.ua,
             referer: c.referer,
+            fallbackUrl: c.mirrors && c.mirrors.length > 1 ? c.mirrors[1].url : undefined,
           })),
         }),
         signal,

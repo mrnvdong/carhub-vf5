@@ -105,6 +105,16 @@ export type RailSection =
 export type QueueSource = 'explore' | 'mix' | 'favorites' | 'playlist' | 'history';
 export type CockpitMediaTab = 'music' | 'video' | 'tv' | 'news';
 
+export interface TvStreamMirror {
+  url: string;
+  label: string;
+  ua?: string;
+  referer?: string;
+  isDrm?: boolean;
+  manifestType?: 'hls' | 'mpd';
+  clearKey?: string;
+}
+
 export interface TvChannel {
   id: string;
   name: string;
@@ -119,6 +129,7 @@ export interface TvChannel {
   isDrm?: boolean;
   manifestType?: 'hls' | 'mpd';
   clearKey?: string;
+  mirrors?: TvStreamMirror[];
 }
 
 export interface TvGroupInfo {
@@ -133,6 +144,8 @@ export interface TvPlaylistData {
   totalRaw: number;
   totalPlayable: number;
   totalDrmCount: number;
+  totalMirrors?: number;
+  activeSources?: string[];
   groups: TvGroupInfo[];
   channels: TvChannel[];
 }
