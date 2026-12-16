@@ -1,9 +1,11 @@
 # HANDOFF — CarHub VF5 (`car.nguyendong.cv` / `carhub-vf5.pages.dev`)
 
 ## 1. Trạng thái hiện tại
-- **Cập nhật:** 2026-12-16 (**v10.1.1 — Khôi phục & Tách nổi bật nhóm kênh `Quốc Tế` (48 kênh) + `Hàn · Trung · Châu Á` (40 kênh) từ `tinyurl.com/vmt47`, Chặn link multicast ngụy trang chết + Đồng bộ tốc độ 4 mảng từ Note 8**) · **Trạng thái:** Đã triển khai live trên `https://car.nguyendong.cv` (Cloudflare Pages `44fa56d4.carhub-vf5.pages.dev` & Worker `carhub-edge-domain`), **`10/10` nguồn trực tuyến**, kiểm thử **`14/14` Unit Tests PASS**, build từ xa trên Google Colab Pro CPU High-RAM (`0` session treo).
+- **Cập nhật:** 2026-12-16 (**v10.1.2 — Bổ sung Máy chủ Cập nhật Từ xa OTA toàn cầu `/api/bmkf-update` & `/downloads/BMKF-TV.apk` trên Cloudflare Edge KV cho BMKF TV + Kênh Quốc Tế `vmt47` + Đo tốc độ 4 mảng Note 8**) · **Trạng thái:** Đã triển khai live trên `https://car.nguyendong.cv` (Worker `carhub-edge-domain` `4ca7e560` & Cloudflare Pages `66df55ce.carhub-vf5.pages.dev`), **`10/10` nguồn trực tuyến**, kiểm thử **`16/16` Unit Tests PASS**.
 
 ## 2. Đã hoàn thành
+- **Máy chủ Phân phối & Cập nhật Từ xa OTA Toàn cầu cho BMKF TV (`v10.1.2` — `functions/_lib/bmkfOta.ts`, `functions/api/bmkf-update.ts`, `edge-domain/worker.js`, `tests/bmkfOta.test.ts`):**
+  - Phục vụ đồng thời JSON manifest (`GET /api/bmkf-update`) và tải nhị phân APK tốc độ cao từ `CARHUB_KV` + Cloudflare Edge Cache immutable (`GET /api/bmkf-update?action=apk&v=<versionCode>` & link chia sẻ cố định `https://car.nguyendong.cv/downloads/BMKF-TV.apk`) kèm chữ ký `X-APK-SHA256` mà không cần mở public repo GitHub.
 - **Khôi phục & Bảo vệ Luồng Kênh Quốc Tế `tinyurl.com/vmt47` (`v10.1.1` — `functions/_lib/liveTvAggregator.ts`, `functions/api/tv.ts`, `src/services/tv.ts`, `src/hooks/useTvLive.ts`, `src/components/TvPlayerStage.tsx`, `tests/streamingUpgrades.test.ts`):**
   - **Tách riêng & đưa lên đầu dải tab:** Tách rõ **`Quốc Tế` (`48` kênh: `HBO`, `Cinemax HD`, `Warner TV`, `AXN HD`, `Box Movie 1`, `Box Hits`, `Hollywood Classics`, `Discovery`, `BBC Earth`, `Cartoon Network HD`, `Dreamworks`, `CNN`, `Bloomberg`, `NHK World`, `KBS World`, `DW`, `France 24`, `Da Vinci HD`...)** và **`Hàn · Trung · Châu Á` (`40` kênh: `CCTV1..17` xếp đúng thứ tự số, `MBC`, `SBS`, `TVN`, `TV Chosun`, `EBS`, `MONOMAX SPORT`...)** lên ngay sau `Thể Thao Quốc Tế (FAST)` (trước `Địa phương`), đồng thời bổ sung các kênh quốc tế tiêu biểu vào tab `Phổ biến`.
   - **Chặn triệt để link multicast `udpxy` ngụy trang & proxy chết chiếm Mirror #1:** Loại bỏ các URL multicast IPv4 `224-239.x.x.x:port` / `pkt_size=1316` (`khaitv.giize.com`) và `toiyeuvietnam.dpdns.org` từ danh sách phụ, đồng thời hạ bậc các CDN HLS đã bị Note 8 xác nhận timeout (`hanoiiptv` → `74`) xuống dưới luồng ClearKey DASH sống (`mytvnet.vn` / `seenow.vn` `65`) và hợp nhất tên kênh trùng (`Asian Food Network Vietnam`, `Outdoor Channel Vietnam`).
@@ -33,7 +35,7 @@
 
 ## 4. Lệnh build, kiểm thử & deploy nhanh
 ```bash
-node --test tests/sourceScanner.test.ts tests/streamingUpgrades.test.ts
+node --test tests/sourceScanner.test.ts tests/streamingUpgrades.test.ts tests/bmkfOta.test.ts
 cd edge-domain && npx wrangler deploy && cd ..
 npx wrangler pages deploy dist --project-name carhub-vf5 --branch main
 curl -fsS https://car.nguyendong.cv/api/sources | head -c 500
