@@ -82,6 +82,8 @@ interface Vf5ToolsModalProps {
   onToggleDrivingVideoLock: () => void;
   moviePreferDub: boolean;
   onToggleMoviePreferDub: () => void;
+  hideAdultContent?: boolean;
+  onToggleHideAdultContent?: () => void;
 }
 
 function formatRemainingHm(expiresAt?: number): string {
@@ -126,6 +128,8 @@ export const Vf5ToolsModal: React.FC<Vf5ToolsModalProps> = ({
   onToggleDrivingVideoLock,
   moviePreferDub,
   onToggleMoviePreferDub,
+  hideAdultContent = true,
+  onToggleHideAdultContent,
 }) => {
   const theme = getCarTheme(isLightTheme);
   const [tab, setTab] = useState<Vf5ToolsTab>(initialTab);
@@ -1123,6 +1127,32 @@ export const Vf5ToolsModal: React.FC<Vf5ToolsModalProps> = ({
                     {moviePreferDub ? 'ƯU TIÊN' : 'MẶC ĐỊNH'}
                   </button>
                 </div>
+
+                {onToggleHideAdultContent && (
+                  <div className="border-t border-current/10 pt-2.5 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className={`text-xs sm:text-sm font-black ${theme.text}`}>
+                        🔞 Chế độ Gia đình · Ẩn phim &amp; kênh 18+
+                      </p>
+                      <p className={`text-[11px] font-semibold ${theme.textSub}`}>
+                        Tự động lọc bỏ phim người lớn (Phim 18+, JAV, Erotic) trên cả 5 kho phim, tìm kiếm, lịch sử &amp; kênh TV.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={hideAdultContent}
+                      onClick={onToggleHideAdultContent}
+                      className={`min-h-[2.4rem] px-3.5 rounded-xl text-xs font-black shrink-0 active:scale-95 transition ${
+                        hideAdultContent
+                          ? 'bg-emerald-500 text-slate-950'
+                          : theme.iconBtn
+                      }`}
+                    >
+                      {hideAdultContent ? 'ĐANG CHẶN' : 'ĐÃ TẮT'}
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* System Health Monitor */}

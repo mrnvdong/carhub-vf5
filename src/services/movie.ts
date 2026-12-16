@@ -8,6 +8,7 @@ import {
   MovieSubtitleTrack,
   MovieWatchHistoryItem,
 } from '../types';
+import { loadHideAdultContent } from '../utils/adultFilter';
 
 export interface MovieTabOption {
   id: MovieListType;
@@ -53,11 +54,20 @@ export const NGUONC_TABS: MovieTabOption[] = [
   { id: 'tv-shows', label: 'TV Shows', icon: '🌟' },
 ];
 
+export const SHOWBOX_TABS: MovieTabOption[] = [
+  { id: 'moi-cap-nhat', label: 'Phổ biến 4K', icon: '🌍' },
+  { id: 'phim-chieu-rap', label: 'Top IMDb', icon: '⭐' },
+  { id: 'phim-le', label: 'Phim lẻ 4K', icon: '🎬' },
+  { id: 'phim-bo', label: 'Series Quốc tế', icon: '📺' },
+  { id: 'hoat-hinh', label: 'Hoạt hình', icon: '🎨' },
+];
+
 export const K20_TABS = NGUONC_TABS;
 
 export function getMovieTabsForSource(source: MovieSource): MovieTabOption[] {
   if (source === 'vsmov') return VSMOV_TABS;
   if (source === 'cobephim') return COBEPHIM_TABS;
+  if (source === 'showbox') return SHOWBOX_TABS;
   if (source === 'nguonc' || source === 'k20') return NGUONC_TABS;
   return KKPHIM_TABS;
 }
@@ -72,30 +82,46 @@ const detailCache = new Map<string, { data: MovieDetail; ts: number }>();
 const DETAIL_CACHE_TTL_MS = 10 * 60 * 1000;
 const listCache = new Map<string, { data: MovieListResponse; ts: number }>();
 const LIST_CACHE_TTL_MS = 5 * 60 * 1000;
-const metaCache = new Map<MovieSource, MovieMetaResponse>();
+const metaCache = new Map<string, MovieMetaResponse>();
 const META_LS_TTL_MS = 24 * 60 * 60 * 1000;
 
+export function clearMovieCaches(): void {
+  detailCache.clear();
+  listCache.clear();
+  metaCache.clear();
+  try {
+    const sources: MovieSource[] = ['kkphim', 'vsmov', 'cobephim', 'nguonc', 'k20', 'showbox'];
+    for (const s of sources) {
+      localStorage.removeItem(`carhub_movie_meta_${s}`);
+      localStorage.removeItem(`carhub_movie_meta_${s}_1`);
+      localStorage.removeItem(`carhub_movie_meta_${s}_0`);
+    }
+  } catch {}
+}
+
 export async function fetchMovieMeta(source: MovieSource = 'kkphim'): Promise<MovieMetaResponse> {
-  const hit = metaCache.get(source);
+  const hideAdultFlag = loadHideAdultContent() ? '1' : '0';
+  const cacheKey = `${source}_${hideAdultFlag}`;
+  const hit = metaCache.get(cacheKey);
   if (hit) return hit;
   try {
-    const raw = localStorage.getItem(`carhub_movie_meta_${source}`);
+    const raw = localStorage.getItem(`carhub_movie_meta_${cacheKey}`);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed?.data && Date.now() - Number(parsed.ts || 0) < META_LS_TTL_MS) {
-        metaCache.set(source, parsed.data);
+        metaCache.set(cacheKey, parsed.data);
         return parsed.data as MovieMetaResponse;
       }
     }
   } catch {}
-  const res = await fetch(`/api/movie?action=meta&source=${source}`);
+  const res = await fetch(`/api/movie?action=meta&source=${source}&hide_adult=${hideAdultFlag}`);
   const data = (await res.json()) as MovieMetaResponse;
   if (!res.ok) {
     throw new Error('Không tải được danh mục thể loại & quốc gia');
   }
-  metaCache.set(source, data);
+  metaCache.set(cacheKey, data);
   try {
-    localStorage.setItem(`carhub_movie_meta_${source}`, JSON.stringify({ ts: Date.now(), data }));
+    localStorage.setItem(`carhub_movie_meta_${cacheKey}`, JSON.stringify({ ts: Date.now(), data }));
   } catch {}
   return data;
 }
@@ -132,6 +158,7 @@ export async function fetchMovieList(q: MovieListQuery): Promise<MovieListRespon
   if (q.year) params.set('year', q.year);
   if (q.sortLang) params.set('sort_lang', q.sortLang);
   if (q.sortField) params.set('sort_field', q.sortField);
+  params.set('hide_adult', loadHideAdultContent() ? '1' : '0');
 
   const qs = params.toString();
   const cached = listCache.get(qs);
@@ -157,7 +184,8 @@ export async function fetchMovieDetail(
   source: MovieSource = 'kkphim',
   forceRefresh = false
 ): Promise<MovieDetail> {
-  const cacheKey = getMovieKey(source, slug);
+  const hideAdultFlag = loadHideAdultContent() ? '1' : '0';
+  const cacheKey = `${getMovieKey(source, slug)}:${hideAdultFlag}`;
   const cached = detailCache.get(cacheKey);
   if (!forceRefresh && cached && Date.now() - cached.ts < DETAIL_CACHE_TTL_MS) {
     return cached.data;
@@ -167,6 +195,7 @@ export async function fetchMovieDetail(
     action: 'detail',
     source,
     slug,
+    hide_adult: hideAdultFlag,
   });
   const res = await fetch(`/api/movie?${params.toString()}`);
   const data = (await res.json()) as MovieDetail & { error?: string };
@@ -272,14 +301,131 @@ export interface K20ResolvedOption {
   label: string;
   url: string;
   isMp4: boolean;
+  isDash?: boolean;
   subtitles: MovieSubtitleTrack[];
 }
 
 export interface K20ResolvedResponse {
   streams: K20ResolvedOption[];
+  subtitles?: MovieSubtitleTrack[];
 }
 
 const k20StreamCache = new Map<string, { data: K20ResolvedResponse; ts: number }>();
+
+const CLIENT_SHOWBOX_ADDONS = [
+  { id: 'moviebox', label: 'MovieBox', baseUrl: 'https://v2.stravo.site/local' },
+  {
+    id: 'cncverse',
+    label: 'CNCVerse 4K',
+    baseUrl: 'https://cncverse.dpdns.org/u/p_0w1h8kl2m1r1eu',
+  },
+  {
+    id: 'hdhub4k',
+    label: '4KHDHub R2',
+    baseUrl:
+      'https://hdhub.thevolecitor.qzz.io/eyJ0b3Jib3giOiJ1bnNldCIsInF1YWxpdGllcyI6IjIxNjBwLDEwODBwLDcyMHAiLCJzb3J0IjoiZGVzYyJ9',
+  },
+] as const;
+
+function parseClientAddonStreams(
+  rawJson: any,
+  addonId: string,
+  addonLabel: string,
+  subs: MovieSubtitleTrack[]
+): Array<K20ResolvedOption & { addonId: string; qualityScore: number; sizeGb: number }> {
+  const arr: any[] = Array.isArray(rawJson?.streams) ? rawJson.streams : [];
+  const out: Array<K20ResolvedOption & { addonId: string; qualityScore: number; sizeGb: number }> = [];
+
+  for (const s of arr) {
+    const rawUrl = typeof s?.url === 'string' ? s.url.trim() : '';
+    if (!rawUrl || (!rawUrl.startsWith('https://') && !rawUrl.startsWith('http://'))) continue;
+    const uLow = rawUrl.toLowerCase();
+    const text = `${s?.name || ''} ${s?.title || s?.description || ''}`.replace(/\s+/g, ' ').trim();
+    const low = text.toLowerCase();
+
+    // Skip redirector pages & non-direct hosts
+    if (
+      uLow.includes('hubdrive') ||
+      uLow.includes('hubcloud.') ||
+      uLow.includes('rohitkiskk.workers.dev') ||
+      (/\.ts(\?|$)/i.test(rawUrl) && !/\.m3u8/i.test(rawUrl))
+    ) {
+      continue;
+    }
+
+    // Check R2 X-Amz-Date + X-Amz-Expires freshness so expired cached R2 signatures are skipped immediately!
+    if (uLow.includes('X-Amz-Date='.toLowerCase()) && uLow.includes('X-Amz-Expires='.toLowerCase())) {
+      try {
+        const uObj = new URL(rawUrl);
+        const amzDate = uObj.searchParams.get('X-Amz-Date') || '';
+        const amzExp = parseInt(uObj.searchParams.get('X-Amz-Expires') || '0', 10);
+        const m = amzDate.match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/);
+        if (m && amzExp > 0) {
+          const signedMs = Date.UTC(
+            Number(m[1]),
+            Number(m[2]) - 1,
+            Number(m[3]),
+            Number(m[4]),
+            Number(m[5]),
+            Number(m[6])
+          );
+          if (Date.now() > signedMs + (amzExp - 120) * 1000) {
+            continue;
+          }
+        }
+      } catch {}
+    }
+
+    const sizeBytes = Number(s?.behaviorHints?.videoSize || 0);
+    const sizeGb = sizeBytes > 0 ? sizeBytes / (1024 * 1024 * 1024) : 0;
+    if (sizeBytes > 0 && sizeBytes < 8 * 1024 * 1024) continue;
+
+    const is4k = /\b(2160p|4k|uhd)\b/i.test(`${text} ${rawUrl}`);
+    const is1080 = /\b(1080p|fhd)\b/i.test(`${text} ${rawUrl}`);
+    const is720 = /\b720p\b/i.test(`${text} ${rawUrl}`);
+    const qTag = is4k ? '4K' : is1080 ? '1080P' : is720 ? '720P' : 'HD';
+
+    const reqH = s?.behaviorHints?.proxyHeaders?.request;
+    const isDash = /\.mpd(\?|$)/i.test(rawUrl) || /\bdash\b/i.test(text);
+    const isHls = /\.m3u8(\?|$)/i.test(rawUrl);
+
+    let finalPlayUrl = rawUrl;
+    if ((reqH && typeof reqH === 'object' && Object.keys(reqH).length > 0) || rawUrl.startsWith('http://')) {
+      const p = new URLSearchParams({
+        action: isHls ? 'proxy-hls' : 'proxy-media',
+        url: rawUrl,
+      });
+      const ref = reqH?.Referer || reqH?.referer;
+      const tok = reqH?.['X-MB-Token'] || reqH?.['x-mb-token'];
+      const ua = reqH?.['User-Agent'] || reqH?.['user-agent'];
+      const orig = reqH?.Origin || reqH?.origin;
+      if (ref) p.set('ref', String(ref));
+      if (tok) p.set('tok', String(tok));
+      if (ua && String(ua).length <= 240) p.set('ua', String(ua));
+      if (orig) p.set('orig', String(orig));
+      finalPlayUrl = `/api/movie?${p.toString()}`;
+    }
+
+    let qScore = is4k ? 400 : is1080 ? 300 : is720 ? 200 : 100;
+    if (low.includes('bengali') || low.includes('castellano') || low.includes('dublado')) qScore -= 350;
+    if (low.includes('english') || low.includes('original audio')) qScore += 120;
+    if (uLow.includes('r2.cloudflarestorage.com')) qScore += 90;
+    if (sizeGb > 34) qScore -= 250;
+
+    const cleanShort = text.replace(/[^\x20-\x7EÀ-ỹ•·[\]()+-]/g, '').trim().slice(0, 56);
+    out.push({
+      addonId,
+      qualityScore: qScore,
+      sizeGb,
+      label: `${addonLabel} ${qTag}${sizeGb >= 0.2 ? ` (${sizeGb.toFixed(1)}GB)` : ''}${cleanShort ? ` · ${cleanShort}` : ''}`,
+      url: finalPlayUrl,
+      isMp4: !isHls && !isDash,
+      isDash,
+      subtitles: subs,
+    });
+  }
+  return out;
+}
 
 export async function resolveK20Stream(refUrl: string): Promise<K20ResolvedResponse> {
   const cached = k20StreamCache.get(refUrl);
@@ -289,21 +435,83 @@ export async function resolveK20Stream(refUrl: string): Promise<K20ResolvedRespo
   const clean = refUrl.replace(/^k20-ep:\/\//, '');
   const slashIdx = clean.indexOf('/');
   const mediaType = slashIdx > 0 ? clean.slice(0, slashIdx) : 'movie';
-  const id = slashIdx > 0 ? clean.slice(slashIdx + 1) : clean;
+  const idAndQuery = slashIdx > 0 ? clean.slice(slashIdx + 1) : clean;
+  const [rawVideoId, queryStr] = idAndQuery.split('?');
+  const tier = new URLSearchParams(queryStr || '').get('tier') || '1080p';
+  const isShowboxImdb = /^tt\d{5,12}(?::\d+:\d+)?$/i.test(rawVideoId || '');
 
-  const res = await fetch(
-    `/api/movie?action=resolve-k20&type=${encodeURIComponent(mediaType)}&id=${encodeURIComponent(id)}`
+  const edgePromise = fetch(
+    `/api/movie?action=resolve-k20&type=${encodeURIComponent(mediaType)}&id=${encodeURIComponent(idAndQuery)}`
+  )
+    .then(async (r) => ((await r.json()) as K20ResolvedResponse & { error?: string }))
+    .catch(() => ({ streams: [], subtitles: [] } as K20ResolvedResponse));
+
+  const clientPromises = isShowboxImdb
+    ? CLIENT_SHOWBOX_ADDONS.map((ep) =>
+        fetch(`${ep.baseUrl}/stream/${mediaType}/${encodeURIComponent(rawVideoId)}.json`, {
+          signal: AbortSignal.timeout(4500),
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((json) => ({ ep, json }))
+          .catch(() => ({ ep, json: null }))
+      )
+    : [];
+
+  const [edgeData, ...clientRaw] = await Promise.all([edgePromise, ...clientPromises]);
+  const sharedSubs: MovieSubtitleTrack[] =
+    edgeData.subtitles && edgeData.subtitles.length > 0
+      ? edgeData.subtitles
+      : edgeData.streams?.[0]?.subtitles || [];
+
+  const clientParsed = clientRaw.flatMap(({ ep, json }) =>
+    json ? parseClientAddonStreams(json, ep.id, ep.label, sharedSubs) : []
   );
-  const data = (await res.json()) as K20ResolvedResponse & { error?: string };
-  if (!res.ok) {
-    throw new Error(data.error || `Không tải được luồng K20 (HTTP ${res.status})`);
+
+  // Rank client streams according to selected tier & merge with Edge-verified streams!
+  clientParsed.sort((a, b) => {
+    const boost = (item: typeof a) => {
+      let s = item.qualityScore;
+      if (tier === '4k' && item.label.includes(' 4K')) s += 700;
+      if (tier === 'moviebox' && item.addonId === 'moviebox') s += 900;
+      if (tier === 'hdhub' && (item.addonId === 'hdhub4k' || item.addonId === 'cncverse')) s += 900;
+      if (tier === '1080p' && item.label.includes('1080P') && item.sizeGb <= 15) s += 350;
+      return s;
+    };
+    return boost(b) - boost(a);
+  });
+
+  const edgeStreams = Array.isArray(edgeData.streams) ? edgeData.streams : [];
+  const combined =
+    tier === '4k' || tier === 'moviebox' || tier === 'hdhub'
+      ? [...clientParsed, ...edgeStreams]
+      : [...edgeStreams, ...clientParsed];
+
+  const seenUrls = new Set<string>();
+  const deduped: K20ResolvedOption[] = [];
+  for (const item of combined) {
+    if (!item?.url || seenUrls.has(item.url)) continue;
+    seenUrls.add(item.url);
+    deduped.push({
+      label: item.label,
+      url: item.url,
+      isMp4: item.isMp4,
+      isDash: item.isDash,
+      subtitles: item.subtitles?.length ? item.subtitles : sharedSubs,
+    });
+    if (deduped.length >= 12) break;
   }
+
+  if (deduped.length === 0) {
+    throw new Error('Chưa tìm thấy luồng phát 4K/1080p trực tiếp — hãy thử Server khác');
+  }
+
+  const result: K20ResolvedResponse = { streams: deduped, subtitles: sharedSubs };
   if (k20StreamCache.size >= 40) {
     const firstKey = k20StreamCache.keys().next().value;
     if (firstKey) k20StreamCache.delete(firstKey);
   }
-  k20StreamCache.set(refUrl, { data, ts: Date.now() });
-  return data;
+  k20StreamCache.set(refUrl, { data: result, ts: Date.now() });
+  return result;
 }
 
 function resolveUrlSafe(baseUrl: string, rel: string): string {

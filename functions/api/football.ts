@@ -7,6 +7,10 @@
 // 5. Sút Bóng  (https://sutbongtv.tv + biz.vnres.co livingRoom)   — BLV Việt, pull.niues.live Direct CORS HLS
 
 import {
+  buildGlobalFastFootballMatches,
+  resolveGlobalFastFootballStreams,
+} from '../_lib/freeGlobalSports';
+import {
   buildTrustedJsonHeaders,
   isSafePublicHttpUrl,
   isTrustedAppRequest,
@@ -20,9 +24,16 @@ import {
   type SourceEntry,
 } from '../_lib/sourceScanner';
 
-export type FootballSourceId = 'cola' | 'xoiche' | 'gavang' | 'xoilac' | 'sutbong';
+export type FootballSourceId = 'cola' | 'xoiche' | 'gavang' | 'xoilac' | 'sutbong' | 'fast';
 
-const FOOTBALL_SOURCE_IDS: FootballSourceId[] = ['cola', 'xoiche', 'gavang', 'xoilac', 'sutbong'];
+const FOOTBALL_SOURCE_IDS: FootballSourceId[] = ['cola', 'xoiche', 'gavang', 'xoilac', 'sutbong', 'fast'];
+const BLV_SOURCE_IDS: Array<Exclude<FootballSourceId, 'fast'>> = [
+  'cola',
+  'xoiche',
+  'gavang',
+  'xoilac',
+  'sutbong',
+];
 
 interface FootballStreamOption {
   id: string;
@@ -1475,7 +1486,7 @@ export async function onRequestGet(context: any) {
     const forceRefresh = reqUrl.searchParams.get('refresh') === '1';
 
     const cache = (caches as any).default;
-    const cacheKey = new Request(`https://carhub-football.internal/v3/matches?source=${source}`);
+    const cacheKey = new Request(`https://carhub-football.internal/v4/matches?source=${source}`);
 
     if (cache && !forceRefresh) {
       try {
@@ -1493,10 +1504,14 @@ export async function onRequestGet(context: any) {
       } catch {}
     }
 
-    const targets: FootballSourceId[] =
-      source === 'all' ? ['cola', 'xoiche', 'gavang', 'xoilac', 'sutbong'] : [source];
+    const targets: Array<Exclude<FootballSourceId, 'fast'>> =
+      source === 'all'
+        ? BLV_SOURCE_IDS
+        : source === 'fast'
+        ? []
+        : [source];
 
-    const runners: Record<FootballSourceId, (entry: SourceEntry) => Promise<FootballMatch[]>> = {
+    const runners: Record<Exclude<FootballSourceId, 'fast'>, (entry: SourceEntry) => Promise<FootballMatch[]>> = {
       cola: fetchColaMatches,
       xoiche: fetchXoiCheMatches,
       gavang: fetchGaVangMatches,
@@ -1531,7 +1546,21 @@ export async function onRequestGet(context: any) {
       }
     });
 
-    const sorted = sortMatches(allMatches);
+    const sortedBlv = sortMatches(allMatches);
+    const fastChannels =
+      source === 'all' || source === 'fast'
+        ? (buildGlobalFastFootballMatches(buildProxyUrl) as FootballMatch[])
+        : [];
+    if (source === 'all' || source === 'fast') {
+      sourceStats.fast = {
+        ok: true,
+        count: fastChannels.length,
+        live: fastChannels.length,
+      };
+    }
+    const sorted = source === 'fast' ? fastChannels : [...sortedBlv, ...fastChannels];
+    const kickoffLiveCount =
+      source === 'fast' ? fastChannels.length : sortedBlv.filter((m) => m.isLive).length;
     const reg = await getSourceRegistry(env);
     const payload = {
       success: sorted.length > 0 || Object.values(sourceStats).some((s) => s.ok),
@@ -1539,7 +1568,7 @@ export async function onRequestGet(context: any) {
       updatedAt: Date.now(),
       domainUpdatedAt: reg.updatedAt,
       total: sorted.length,
-      liveCount: sorted.filter((m) => m.isLive).length,
+      liveCount: kickoffLiveCount,
       sourceStats,
       matches: sorted,
     };
@@ -1581,17 +1610,21 @@ export async function onRequestGet(context: any) {
     }
 
     try {
-      const reg = await getSourceRegistry(env);
-      const initialEntry = reg.sources[source];
       let streams: FootballStreamOption[] = [];
-      streams = await withSourceSelfHeal(env, source, (entry) => {
-        const healedChanged = entry.url !== initialEntry.url;
-        if (source === 'cola') return resolveColaStreams(watchId, entry);
-        if (source === 'xoiche') return resolveXoiCheStreams(watchId, entry);
-        if (source === 'gavang') return resolveGaVangStreams(watchId, entry, healedChanged);
-        if (source === 'xoilac') return resolveXoiLacStreams(watchId, entry, healedChanged);
-        return resolveSutBongStreams(watchId, entry, healedChanged);
-      });
+      if (source === 'fast') {
+        streams = resolveGlobalFastFootballStreams(watchId, buildProxyUrl);
+      } else {
+        const reg = await getSourceRegistry(env);
+        const initialEntry = reg.sources[source];
+        streams = await withSourceSelfHeal(env, source, (entry) => {
+          const healedChanged = entry.url !== initialEntry.url;
+          if (source === 'cola') return resolveColaStreams(watchId, entry);
+          if (source === 'xoiche') return resolveXoiCheStreams(watchId, entry);
+          if (source === 'gavang') return resolveGaVangStreams(watchId, entry, healedChanged);
+          if (source === 'xoilac') return resolveXoiLacStreams(watchId, entry, healedChanged);
+          return resolveSutBongStreams(watchId, entry, healedChanged);
+        });
+      }
 
       if (streams.length === 0) {
         return new Response(

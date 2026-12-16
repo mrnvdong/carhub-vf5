@@ -506,7 +506,7 @@ export const CoPilotRemoteView: React.FC<CoPilotRemoteViewProps> = ({
         const res = await searchVideos(q, null);
         setTracks(res.items || []);
       } else if (tab === 'movie') {
-        const srcs = ['kkphim', 'vsmov', 'cobephim', 'nguonc'] as const;
+        const srcs = ['kkphim', 'vsmov', 'cobephim', 'nguonc', 'showbox'] as const;
         const settled = await Promise.allSettled(
           srcs.map((s) => fetchMovieList({ source: s, type: 'moi-cap-nhat', keyword: q, limit: 10 }))
         );

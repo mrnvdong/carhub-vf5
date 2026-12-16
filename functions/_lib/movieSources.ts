@@ -2,7 +2,8 @@
 // - CoBePhim (dynamic KV mirror + public /api/v1 — Song Ngữ, Đa Server KK/VS)
 // - NguonC   (dynamic KV mirror — 33.800+ phim mới + Tự động ghép luồng Direct HLS Sạch QC từ KK/VS)
 
-import type { SourceRegistryDoc } from './sourceScanner';
+import type { SourceRegistryDoc } from './sourceScanner.ts';
+import { detectAdultFromRawJson } from './adultFilter.ts';
 
 export type ExtraMovieSource = 'cobephim' | 'nguonc' | 'k20';
 
@@ -233,6 +234,7 @@ function normalizeCobephimItem(raw: any) {
           .map((c: any) => ({ name: decodeEntities(c?.name), slug: String(c?.slug || '') }))
           .filter((c: any) => c.name && c.slug)
       : [],
+    isAdult: detectAdultFromRawJson(raw),
   };
 }
 
@@ -738,6 +740,7 @@ function normalizeNguoncItem(raw: any) {
     rating: tmdbVote > 0 ? Math.round(tmdbVote * 10) / 10 : 0,
     categories: parsedCats.categories,
     countries: parsedCats.countries,
+    isAdult: detectAdultFromRawJson(raw),
   };
 }
 

@@ -2,6 +2,7 @@
 // Tổng hợp tình trạng sức khỏe hệ thống CarHub VF5 (KV, TTS, các nguồn Phim/TV/Báo) — Edge Cache 60s thực.
 
 import { getSourceRegistry } from '../_lib/sourceScanner';
+import { FREE_GLOBAL_SPORTS_CHANNELS } from '../_lib/freeGlobalSports';
 
 const UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -38,7 +39,7 @@ export async function onRequestGet(context: any) {
   const { env } = context;
 
   const cache = (caches as any).default;
-  const cacheKey = new Request('https://carhub-health.internal/v5');
+  const cacheKey = new Request('https://carhub-health.internal/v7');
   if (cache) {
     try {
       const hit = await cache.match(cacheKey);
@@ -68,10 +69,15 @@ export async function onRequestGet(context: any) {
     pingUpstream('vsmov', `${s.vsmov.apiUrl.replace(/\/+$/, '')}/danh-sach/phim-moi-cap-nhat?page=1`),
     pingUpstream('cobephim', `${s.cobephim.webUrl.replace(/\/+$/, '')}/`),
     pingUpstream('nguonc', `${s.nguonc.apiUrl.replace(/\/+$/, '')}/films/phim-moi-cap-nhat?page=1`),
+    pingUpstream('showbox-4k', 'https://v3-cinemeta.strem.io/catalog/movie/top.json'),
     pingUpstream('baomoi', 'https://baomoi.com/'),
     pingUpstream('colatv', `${colaApi}/api/matches`),
     pingUpstream('xoiche', `${xoicheApi}/api/matches/?status=live&page_size=1`),
     pingUpstream('sutbong', sutbongApi),
+    pingUpstream(
+      'fast-sports',
+      FREE_GLOBAL_SPORTS_CHANNELS[0]?.mirrors[0] || 'https://bein-xtra-bein.amagi.tv/playlist.m3u8'
+    ),
   ]);
 
   const healthyCount = checks.filter((c) => c.ok).length;

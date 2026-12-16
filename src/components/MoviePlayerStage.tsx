@@ -139,6 +139,7 @@ export const MoviePlayerStage: React.FC<MoviePlayerStageProps> = ({
   const stageRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<any>(null);
+  const shakaRef = useRef<any>(null);
 
   const canUseHls = Boolean(
     episode?.linkM3u8 ||
@@ -250,6 +251,12 @@ export const MoviePlayerStage: React.FC<MoviePlayerStageProps> = ({
         } catch {}
         hlsRef.current = null;
       }
+      if (shakaRef.current) {
+        try {
+          shakaRef.current.destroy();
+        } catch {}
+        shakaRef.current = null;
+      }
       if (episode && playerMode === 'embed' && (resolvedEmbedOverride || episode.linkEmbed)) {
         onBeforePlayRef.current?.();
       }
@@ -278,6 +285,12 @@ export const MoviePlayerStage: React.FC<MoviePlayerStageProps> = ({
         } catch {}
         hlsRef.current = null;
       }
+      if (shakaRef.current) {
+        try {
+          shakaRef.current.destroy();
+        } catch {}
+        shakaRef.current = null;
+      }
       if (activeBlobUrl) {
         try {
           URL.revokeObjectURL(activeBlobUrl);
@@ -300,7 +313,16 @@ export const MoviePlayerStage: React.FC<MoviePlayerStageProps> = ({
         subs.slice(0, 5).map(async (sub) => {
           const r = await fetch(sub.url, { mode: 'cors' });
           if (!r.ok) throw new Error(`VTT HTTP ${r.status}`);
-          const vttText = await r.text();
+          let vttText = await r.text();
+          const trimmed = vttText.replace(/^\uFEFF/, '').trim();
+          if (!trimmed.startsWith('WEBVTT')) {
+            vttText =
+              'WEBVTT\n\n' +
+              trimmed
+                .replace(/\r\n/g, '\n')
+                .replace(/\r/g, '\n')
+                .replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2');
+          }
           const blobUrl = URL.createObjectURL(
             new Blob([vttText], { type: 'text/vtt;charset=utf-8' })
           );
@@ -353,6 +375,9 @@ export const MoviePlayerStage: React.FC<MoviePlayerStageProps> = ({
 
       let resolvedMediaUrl = episode.linkM3u8 || '';
       let vsmovTargetEmbed = isInitialVsmov ? episode.linkEmbed : '';
+      let resolvedIsMp4 = false;
+      let resolvedIsDash = false;
+      let resolvedK20Count = 0;
 
       // A) Tách luồng tập CoBePhim (cobephim-ep://slug/epId)
       if (isInitialCobephim && episode.linkEmbed) {
@@ -396,17 +421,20 @@ export const MoviePlayerStage: React.FC<MoviePlayerStageProps> = ({
         }
       }
 
-      // B) Tách luồng K20 (k20-ep://...) -> ưu tiên Direct HLS 4K / MP4 Phim Xưa
+      // B) Tách luồng K20 / Quốc tế 4K ShowBox (k20-ep://...) -> ưu tiên Direct 4K/1080p MP4/HLS/DASH + Phụ đề Việt
       if (isInitialK20 && resolvedMediaUrl) {
         try {
           const k20 = await resolveK20Stream(resolvedMediaUrl);
           if (cancelled) return;
           const opts = k20.streams || [];
+          resolvedK20Count = opts.length;
           if (opts.length > 0) {
             setK20Options(opts);
             const safeIdx = Math.min(k20OptionIdx, opts.length - 1);
             const picked = opts[safeIdx];
             resolvedMediaUrl = picked.url;
+            resolvedIsMp4 = Boolean(picked.isMp4);
+            resolvedIsDash = Boolean(picked.isDash || /\.mpd(\?|$)/i.test(picked.url));
             if (picked.subtitles && picked.subtitles.length > 0) {
               loadSubtitlesAsBlobs(picked.subtitles);
             }
@@ -450,8 +478,95 @@ export const MoviePlayerStage: React.FC<MoviePlayerStageProps> = ({
 
       if (!resolvedMediaUrl || cancelled) return;
 
-      // D) Nếu luồng là MP4 trực tiếp (vd CLB Phim Xưa 720p MP4) -> phát native HTML5 <video> (Range 206 seek siêu mượt!)
-      if (isDirectMp4Url(resolvedMediaUrl)) {
+      // C2) Nếu luồng là MPEG-DASH (.mpd từ MovieBox / Stravo II) -> nạp Shaka Player (tự nhảy luồng kế tiếp nếu Safari không hỗ trợ MSE DASH)
+      if (resolvedIsDash || /\.mpd(\?|$)/i.test(resolvedMediaUrl)) {
+        try {
+          const shakaMod: any = await import('shaka-player');
+          if (cancelled) return;
+          const shaka = shakaMod.default || shakaMod;
+          if (shaka?.polyfill?.installAll) shaka.polyfill.installAll();
+          if (!shaka?.Player?.isBrowserSupported?.()) {
+            if (isInitialK20 && resolvedK20Count > k20OptionIdx + 1) {
+              setK20OptionIdx((idx) => idx + 1);
+              return;
+            }
+            handleFatalFallback();
+            return;
+          }
+          const player = new shaka.Player();
+          await player.attach(video);
+          if (cancelled) {
+            try {
+              await player.destroy();
+            } catch {}
+            return;
+          }
+          shakaRef.current = player;
+          player.configure({
+            streaming: {
+              bufferingGoal: 24,
+              rebufferingGoal: 2,
+              retryParameters: {
+                maxAttempts: 3,
+                baseDelay: 700,
+                backoffFactor: 1.8,
+                timeout: 15000,
+              },
+            },
+          });
+          if (resolvedMediaUrl.startsWith('/api/movie?')) {
+            const proxyQp = new URLSearchParams(resolvedMediaUrl.split('?')[1] || '');
+            const pRef = proxyQp.get('ref');
+            const pTok = proxyQp.get('tok');
+            const pUa = proxyQp.get('ua');
+            const pOrig = proxyQp.get('orig');
+            const netEngine = player.getNetworkingEngine?.();
+            netEngine?.registerRequestFilter?.((_type: any, req: any) => {
+              if (!Array.isArray(req?.uris)) return;
+              req.uris = req.uris.map((u: string) => {
+                if ((u.startsWith('http://') || u.startsWith('https://')) && !u.includes('/api/movie?')) {
+                  const sp = new URLSearchParams({ action: 'proxy-media', url: u });
+                  if (pRef) sp.set('ref', pRef);
+                  if (pTok) sp.set('tok', pTok);
+                  if (pUa) sp.set('ua', pUa);
+                  if (pOrig) sp.set('orig', pOrig);
+                  return `/api/movie?${sp.toString()}`;
+                }
+                return u;
+              });
+            });
+          }
+          player.addEventListener('error', () => {
+            if (cancelled) return;
+            cleanupHls();
+            if (isInitialK20 && resolvedK20Count > k20OptionIdx + 1) {
+              onNotifyToastRef.current?.('⚡ Tự chuyển sang luồng dự phòng kế tiếp...');
+              setK20OptionIdx((idx) => idx + 1);
+            } else {
+              handleFatalFallback();
+            }
+          });
+          await player.load(resolvedMediaUrl);
+          if (cancelled) return;
+          video.playbackRate = playbackRate;
+          video.play().catch(() => {
+            setIsBuffering(false);
+            setIsPlaying(false);
+          });
+          return;
+        } catch (dashErr) {
+          console.warn('[MoviePlayer] Shaka DASH load error:', dashErr);
+          if (isInitialK20 && resolvedK20Count > k20OptionIdx + 1) {
+            setK20OptionIdx((idx) => idx + 1);
+            return;
+          }
+          handleFatalFallback();
+          return;
+        }
+      }
+
+      // D) Nếu luồng là MP4/MKV trực tiếp (NoTorrent / 4KHDHub / MovieBox / CLB Phim Xưa) -> phát native HTML5 <video> (Range 206 seek siêu mượt!)
+      if (resolvedIsMp4 || isDirectMp4Url(resolvedMediaUrl)) {
         video.src = resolvedMediaUrl;
         video.playbackRate = playbackRate;
         video.load();
@@ -893,12 +1008,19 @@ export const MoviePlayerStage: React.FC<MoviePlayerStageProps> = ({
               }
             }}
             onError={() => {
-              // Nếu hls.js đang điều khiển -> nhường cho hls.js tự khôi phục, tránh xung đột!
-              if (hlsRef.current) return;
+              // Nếu hls.js / Shaka đang điều khiển hoặc video đang cleanup -> bỏ qua sự kiện lỗi giả
+              if (hlsRef.current || shakaRef.current) return;
+              if (!videoRef.current?.getAttribute('src')) return;
+              if (isK20StreamRef(episode.linkM3u8) && k20Options.length > k20OptionIdx + 1) {
+                onNotifyToastRef.current?.('⚡ Tự chuyển sang luồng dự phòng tương thích...');
+                setK20OptionIdx((idx) => idx + 1);
+                return;
+              }
               if (
                 playerMode === 'clean' &&
                 !isVsmovEmbedUrl(episode.linkEmbed) &&
-                !isCobephimEpRef(episode.linkEmbed)
+                !isCobephimEpRef(episode.linkEmbed) &&
+                !isK20StreamRef(episode.linkM3u8)
               ) {
                 setPlayerMode('direct');
               } else if (safeEmbedUrl) {

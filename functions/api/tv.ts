@@ -5,6 +5,11 @@
 // - GET  action=proxy    : Same-Origin + SSRF-safe CORS proxy for non-CORS / HTTP / custom-header HLS/DASH manifests & segments
 // - POST action=ping     : Fast parallel live-status ping for up to 14 channels at once (Same-Origin guarded)
 
+import { isAdultTvChannel, shouldHideAdult } from '../_lib/adultFilter';
+import {
+  buildGlobalFastTvChannels,
+  GLOBAL_FAST_SPORTS_GROUP,
+} from '../_lib/freeGlobalSports';
 import {
   buildTrustedJsonHeaders,
   getTrustedCorsOrigin,
@@ -98,6 +103,7 @@ const PRIORITY_GROUPS: string[] = [
   'HTV',
   'HTVC',
   'Thể Thao',
+  GLOBAL_FAST_SPORTS_GROUP,
   'VTVcab',
   'SCTV',
   'Sự Kiện TV360',
@@ -501,9 +507,10 @@ export async function onRequestGet(context: any) {
       );
     }
 
+    const hideAdult = shouldHideAdult(reqUrl);
     const cache = (caches as any).default;
     const cacheKey = new Request(
-      `https://carhub-tv-playlist.internal/v3?u=${encodeURIComponent(sourceParam)}`
+      `https://carhub-tv-playlist.internal/v4?u=${encodeURIComponent(sourceParam)}&safe=${hideAdult ? 1 : 0}`
     );
     if (cache) {
       try {
@@ -569,7 +576,16 @@ export async function onRequestGet(context: any) {
         );
       }
 
-      const { epgUrl, channels, drmCount } = parseM3uPlaylist(text);
+      const parsed = parseM3uPlaylist(text);
+      const epgUrl = parsed.epgUrl;
+      const drmCount = parsed.drmCount;
+      let channels = parsed.channels;
+      if (sourceParam === DEFAULT_PLAYLIST_URL) {
+        channels = [...channels, ...buildGlobalFastTvChannels(channels.length + 1)];
+      }
+      if (hideAdult) {
+        channels = channels.filter((ch) => !isAdultTvChannel(ch));
+      }
 
       const groupCountMap = new Map<string, number>();
       for (const ch of channels) {

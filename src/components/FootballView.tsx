@@ -864,10 +864,10 @@ export const FootballView: React.FC<FootballViewProps> = ({
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-5 text-center bg-slate-950">
               <Trophy className="w-10 h-10 text-emerald-400 shrink-0" />
               <div className="max-w-sm space-y-1">
-                <p className="text-base font-black text-white">Sẵn sàng lên sóng bóng đá</p>
+                <p className="text-base font-black text-white">Sẵn sàng lên sóng thể thao</p>
                 <p className="text-xs font-semibold text-slate-300 leading-relaxed">
-                  Tổng hợp trực tiếp 5 nguồn BLV Tiếng Việt (Cola TV, Xôi Chè, Gà Vàng, Xôi Lạc, Sút Bóng).
-                  Chạm một trận ở danh sách bên cạnh để phát ngay.
+                  Tổng hợp trực tiếp 5 nguồn BLV Tiếng Việt &amp; 28 kênh Thể Thao Quốc Tế FAST 24/7 (FIFA+, beIN, DAZN, Red Bull).
+                  Chạm một trận hoặc kênh ở danh sách bên cạnh để phát ngay.
                 </p>
               </div>
               {displayedMatches.length > 0 && (
@@ -878,7 +878,9 @@ export const FootballView: React.FC<FootballViewProps> = ({
                 >
                   <Play className="w-4 h-4 fill-slate-950" />
                   <span>
-                    Xem ngay: {displayedMatches[0].homeTeam} vs {displayedMatches[0].awayTeam}
+                    {displayedMatches[0].source === 'fast'
+                      ? `Xem ngay: ${displayedMatches[0].homeTeam}`
+                      : `Xem ngay: ${displayedMatches[0].homeTeam} vs ${displayedMatches[0].awayTeam}`}
                   </span>
                 </button>
               )}
@@ -1203,7 +1205,7 @@ export const FootballView: React.FC<FootballViewProps> = ({
               <div className="h-full flex flex-col items-center justify-center gap-2 py-8 text-center">
                 <Loader2 className="w-7 h-7 text-emerald-500 animate-spin" />
                 <p className={`text-xs sm:text-sm font-bold ${theme.textSub}`}>
-                  Đang tải lịch bóng đá 5 nguồn BLV...
+                  Đang tải lịch thể thao 6 nguồn trực tiếp...
                 </p>
               </div>
             ) : listError && matches.length === 0 ? (
@@ -1245,6 +1247,7 @@ export const FootballView: React.FC<FootballViewProps> = ({
               displayedMatches.map((m) => {
                 const isSelected = activeMatch?.id === m.id;
                 const hasScore = m.homeScore !== null && m.awayScore !== null;
+                const isFastChannel = m.source === 'fast';
                 return (
                   <button
                     key={m.id}
@@ -1254,65 +1257,88 @@ export const FootballView: React.FC<FootballViewProps> = ({
                       isSelected ? theme.itemActive : theme.itemIdle
                     }`}
                   >
-                    {/* Trái: 2 đội xếp dọc — tên đội rộng tối đa, không bao giờ bị cắt còn 2 chữ! */}
-                    <div className="flex-1 min-w-0 space-y-1">
-                      <div className="flex items-center justify-between gap-2 min-w-0">
-                        <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                          <TeamCrest
-                            src={m.homeLogo}
-                            name={m.homeTeam}
-                            sizeClass="w-5 h-5"
-                            isLightTheme={isLightTheme}
-                          />
-                          <span className={`text-xs sm:text-sm font-black truncate ${theme.text}`}>
+                    {isFastChannel ? (
+                      <div className="flex-1 min-w-0 flex items-center gap-2.5">
+                        <TeamCrest
+                          src={m.homeLogo}
+                          name={m.homeTeam}
+                          sizeClass="w-8 h-8"
+                          isLightTheme={isLightTheme}
+                        />
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className={`text-xs sm:text-sm font-black truncate ${theme.text}`}>
                             {m.homeTeam}
-                          </span>
-                        </div>
-                        <span
-                          className={`font-mono tabular-nums text-xs sm:text-sm font-black shrink-0 ${
-                            m.isLive
-                              ? isLightTheme
-                                ? 'text-emerald-700'
-                                : 'text-emerald-400'
-                              : theme.text
-                          }`}
-                        >
-                          {hasScore ? m.homeScore : '-'}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center justify-between gap-2 min-w-0">
-                        <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                          <TeamCrest
-                            src={m.awayLogo}
-                            name={m.awayTeam}
-                            sizeClass="w-5 h-5"
-                            isLightTheme={isLightTheme}
-                          />
-                          <span className={`text-xs sm:text-sm font-black truncate ${theme.text}`}>
+                          </div>
+                          <div className={`text-[0.7rem] font-bold truncate ${theme.textSub}`}>
                             {m.awayTeam}
+                          </div>
+                          <div className={`text-[0.66rem] font-semibold truncate ${theme.textMuted}`}>
+                            {m.league}
+                            {m.blvNames.length > 0 ? ` • ${m.blvNames[0]}` : ''}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      /* Trái: 2 đội xếp dọc — tên đội rộng tối đa, không bao giờ bị cắt còn 2 chữ! */
+                      <div className="flex-1 min-w-0 space-y-1">
+                        <div className="flex items-center justify-between gap-2 min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                            <TeamCrest
+                              src={m.homeLogo}
+                              name={m.homeTeam}
+                              sizeClass="w-5 h-5"
+                              isLightTheme={isLightTheme}
+                            />
+                            <span className={`text-xs sm:text-sm font-black truncate ${theme.text}`}>
+                              {m.homeTeam}
+                            </span>
+                          </div>
+                          <span
+                            className={`font-mono tabular-nums text-xs sm:text-sm font-black shrink-0 ${
+                              m.isLive
+                                ? isLightTheme
+                                  ? 'text-emerald-700'
+                                  : 'text-emerald-400'
+                                : theme.text
+                            }`}
+                          >
+                            {hasScore ? m.homeScore : '-'}
                           </span>
                         </div>
-                        <span
-                          className={`font-mono tabular-nums text-xs sm:text-sm font-black shrink-0 ${
-                            m.isLive
-                              ? isLightTheme
-                                ? 'text-emerald-700'
-                                : 'text-emerald-400'
-                              : theme.text
-                          }`}
-                        >
-                          {hasScore ? m.awayScore : '-'}
-                        </span>
-                      </div>
 
-                      <div className={`flex items-center gap-1.5 text-[0.68rem] font-semibold truncate ${theme.textMuted}`}>
-                        <span className="truncate">{m.league}</span>
-                        {m.blvNames.length > 0 && (
-                          <span className="truncate max-w-[45%] shrink-0">• BLV {m.blvNames[0]}</span>
-                        )}
+                        <div className="flex items-center justify-between gap-2 min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                            <TeamCrest
+                              src={m.awayLogo}
+                              name={m.awayTeam}
+                              sizeClass="w-5 h-5"
+                              isLightTheme={isLightTheme}
+                            />
+                            <span className={`text-xs sm:text-sm font-black truncate ${theme.text}`}>
+                              {m.awayTeam}
+                            </span>
+                          </div>
+                          <span
+                            className={`font-mono tabular-nums text-xs sm:text-sm font-black shrink-0 ${
+                              m.isLive
+                                ? isLightTheme
+                                  ? 'text-emerald-700'
+                                  : 'text-emerald-400'
+                                : theme.text
+                            }`}
+                          >
+                            {hasScore ? m.awayScore : '-'}
+                          </span>
+                        </div>
+
+                        <div className={`flex items-center gap-1.5 text-[0.68rem] font-semibold truncate ${theme.textMuted}`}>
+                          <span className="truncate">{m.league}</span>
+                          {m.blvNames.length > 0 && (
+                            <span className="truncate max-w-[45%] shrink-0">• BLV {m.blvNames[0]}</span>
+                          )}
+                        </div>
                       </div>
-                    </div>
+                    )}
 
                     {/* Phải: Trạng thái LIVE/Giờ + Nguồn + Nhãn đang phát */}
                     <div className="shrink-0 flex flex-col items-end justify-center gap-1">

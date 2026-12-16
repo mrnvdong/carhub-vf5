@@ -6,6 +6,15 @@
 // 4) NguonC   (https://phim.nguonc.com/api) — 33.800+ phim + Tự ghép luồng Direct HLS Sạch QC (tương thích ngược K20)
 
 import {
+  detectAdultFromRawJson,
+  ensureRemoteAdultSlugsSynced,
+  isAdultGenreToken,
+  isAdultNormalizedMovie,
+  isAdultTaxon,
+  isExplicitAdultQuery,
+  shouldHideAdult,
+} from '../_lib/adultFilter';
+import {
   handleCobephimDetail,
   handleCobephimList,
   handleCobephimMeta,
@@ -18,6 +27,15 @@ import {
   resolveMovieSourceUrls,
 } from '../_lib/movieSources';
 import {
+  buildMovieTierServers,
+  convertSrtToWebVtt,
+  handleShowboxDetail,
+  handleShowboxList,
+  handleShowboxMeta,
+  handleShowboxSearch,
+  resolveShowboxStreams,
+} from '../_lib/showboxSources';
+import {
   buildTrustedJsonHeaders,
   getTrustedCorsOrigin,
   isSafePublicHttpUrl,
@@ -25,9 +43,9 @@ import {
   readTextLimited,
   safeFetchExternal,
 } from '../_lib/security';
-import { withSourceSelfHeal, type ManagedSourceId } from '../_lib/sourceScanner';
+import { getSourceRegistry, withSourceSelfHeal, type ManagedSourceId } from '../_lib/sourceScanner';
 
-type MovieSource = 'kkphim' | 'vsmov' | 'cobephim' | 'nguonc' | 'k20';
+type MovieSource = 'kkphim' | 'vsmov' | 'cobephim' | 'nguonc' | 'k20' | 'showbox';
 
 const PHIMAPI_BASE = 'https://phimapi.com';
 const CDN_IMAGE_BASE = 'https://phimimg.com';
@@ -149,6 +167,7 @@ function normalizeMovieItem(
           .map((c: any) => ({ name: decodeEntities(c?.name), slug: String(c?.slug || '') }))
           .filter((c: any) => c.name && c.slug)
       : [],
+    isAdult: detectAdultFromRawJson(raw),
   };
 }
 
@@ -367,27 +386,59 @@ async function handleMovieRequest(
       ? 'vsmov'
       : rawSource === 'cobephim'
       ? 'cobephim'
+      : rawSource === 'showbox'
+      ? 'showbox'
       : rawSource === 'nguonc' || rawSource === 'k20'
       ? 'nguonc'
       : 'kkphim';
+  const hideAdult = shouldHideAdult(reqUrl);
+  const filterItemsForSafety = (arr: any[]) =>
+    hideAdult ? arr.filter((it) => !isAdultNormalizedMovie(it)) : arr;
+  const filterGenresForSafety = (arr: any[]) =>
+    hideAdult ? arr.filter((g) => !isAdultTaxon(g)) : arr;
+
+  if (hideAdult && (action === 'list' || action === 'search' || action === 'detail')) {
+    const syncPromise = ensureRemoteAdultSlugsSynced();
+    if (typeof context?.waitUntil === 'function') {
+      context.waitUntil(syncPromise);
+    }
+    await Promise.race([syncPromise, new Promise((r) => setTimeout(r, 450))]);
+  }
 
   // =========================================================================
-  // 1. ACTION = META (Danh sách Thể loại & Quốc gia cho 4 kho phim)
+  // 1. ACTION = META (Danh sách Thể loại & Quốc gia cho 5 kho phim)
   // =========================================================================
   if (action === 'meta') {
+    if (source === 'showbox') {
+      const meta = handleShowboxMeta();
+      return new Response(
+        JSON.stringify({ ...meta, genres: filterGenresForSafety(meta.genres) }),
+        {
+          status: 200,
+          headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=86400, s-maxage=86400' },
+        }
+      );
+    }
     if (source === 'nguonc') {
-      return new Response(JSON.stringify(handleNguoncMeta()), {
-        status: 200,
-        headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=86400, s-maxage=86400' },
-      });
+      const meta = handleNguoncMeta();
+      return new Response(
+        JSON.stringify({ ...meta, genres: filterGenresForSafety(meta.genres) }),
+        {
+          status: 200,
+          headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=86400, s-maxage=86400' },
+        }
+      );
     }
     if (source === 'cobephim') {
       try {
         const meta = await runHealed('cobephim', (urls) => handleCobephimMeta(urls));
-        return new Response(JSON.stringify(meta), {
-          status: 200,
-          headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=86400, s-maxage=86400' },
-        });
+        return new Response(
+          JSON.stringify({ ...meta, genres: filterGenresForSafety(meta.genres || []) }),
+          {
+            status: 200,
+            headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=86400, s-maxage=86400' },
+          }
+        );
       } catch (err: any) {
         return new Response(
           JSON.stringify({ source: 'cobephim', error: err?.message, genres: [], countries: [] }),
@@ -415,13 +466,16 @@ async function handleMovieRequest(
         };
       });
 
-      return new Response(JSON.stringify({ source, genres, countries }), {
-        status: 200,
-        headers: {
-          ...JSON_HEADERS,
-          'Cache-Control': 'public, max-age=86400, s-maxage=86400',
-        },
-      });
+      return new Response(
+        JSON.stringify({ source, genres: filterGenresForSafety(genres), countries }),
+        {
+          status: 200,
+          headers: {
+            ...JSON_HEADERS,
+            'Cache-Control': 'public, max-age=86400, s-maxage=86400',
+          },
+        }
+      );
     } catch (err: any) {
       return new Response(
         JSON.stringify({
@@ -454,12 +508,49 @@ async function handleMovieRequest(
     const limitRaw = parseInt(reqUrl.searchParams.get('limit') || '24', 10);
     const limit = Number.isFinite(limitRaw) && limitRaw >= 6 && limitRaw <= 48 ? limitRaw : 24;
 
+    if (hideAdult && (isAdultGenreToken(category) || isAdultGenreToken(type))) {
+      return new Response(
+        JSON.stringify({
+          source,
+          title: 'Đã lọc nội dung 18+',
+          page,
+          totalPages: 1,
+          totalItems: 0,
+          items: [],
+        }),
+        { status: 200, headers: JSON_HEADERS }
+      );
+    }
+
+    if (source === 'showbox') {
+      try {
+        const data = await handleShowboxList({ type, category, page, hideAdult });
+        return new Response(JSON.stringify(data), {
+          status: 200,
+          headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=180, s-maxage=180' },
+        });
+      } catch (err: any) {
+        return new Response(
+          JSON.stringify({
+            source: 'showbox',
+            error: err?.message || 'Không tải được danh mục Quốc tế 4K',
+            items: [],
+            page: 1,
+            totalPages: 1,
+            totalItems: 0,
+          }),
+          { status: 500, headers: JSON_HEADERS }
+        );
+      }
+    }
+
     if (source === 'cobephim') {
       try {
         const data = await runHealed('cobephim', (urls) =>
           handleCobephimList({ type, category, country, page }, urls)
         );
-        return new Response(JSON.stringify(data), {
+        const safeItems = filterItemsForSafety(Array.isArray(data?.items) ? data.items : []);
+        return new Response(JSON.stringify({ ...data, items: safeItems }), {
           status: 200,
           headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=180, s-maxage=180' },
         });
@@ -476,7 +567,8 @@ async function handleMovieRequest(
         const data = await runHealed('nguonc', (urls) =>
           handleNguoncList({ type, category, country, year, page }, urls)
         );
-        return new Response(JSON.stringify(data), {
+        const safeItems = filterItemsForSafety(Array.isArray(data?.items) ? data.items : []);
+        return new Response(JSON.stringify({ ...data, items: safeItems }), {
           status: 200,
           headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=180, s-maxage=180' },
         });
@@ -527,9 +619,11 @@ async function handleMovieRequest(
           : Array.isArray(res?.data?.items)
           ? res.data.items
           : [];
-        const items = rawItems
-          .map((it: any) => normalizeMovieItem(it, imgDomain, 'vsmov'))
-          .filter((x: any) => x.slug);
+        const items = filterItemsForSafety(
+          rawItems
+            .map((it: any) => normalizeMovieItem(it, imgDomain, 'vsmov'))
+            .filter((x: any) => x.slug)
+        );
         const pag = res?.pagination || res?.data?.params?.pagination || {};
 
         return new Response(
@@ -573,9 +667,11 @@ async function handleMovieRequest(
           fetchJson(`${urls.kkphimApiBase}/danh-sach/phim-moi-cap-nhat-v3?page=${page}`)
         );
         const items = Array.isArray(res?.items)
-          ? res.items
-              .map((it: any) => normalizeMovieItem(it, CDN_IMAGE_BASE, 'kkphim'))
-              .filter((x: any) => x.slug)
+          ? filterItemsForSafety(
+              res.items
+                .map((it: any) => normalizeMovieItem(it, CDN_IMAGE_BASE, 'kkphim'))
+                .filter((x: any) => x.slug)
+            )
           : [];
         const pag = res?.pagination || {};
         return new Response(
@@ -630,9 +726,11 @@ async function handleMovieRequest(
       const data = res?.data || {};
       const imgDomain = data.APP_DOMAIN_CDN_IMAGE || CDN_IMAGE_BASE;
       const items = Array.isArray(data.items)
-        ? data.items
-            .map((it: any) => normalizeMovieItem(it, imgDomain, 'kkphim'))
-            .filter((x: any) => x.slug)
+        ? filterItemsForSafety(
+            data.items
+              .map((it: any) => normalizeMovieItem(it, imgDomain, 'kkphim'))
+              .filter((x: any) => x.slug)
+          )
         : [];
       const pag = data?.params?.pagination || {};
 
@@ -673,7 +771,7 @@ async function handleMovieRequest(
   // =========================================================================
   if (action === 'search') {
     const keyword = (reqUrl.searchParams.get('keyword') || reqUrl.searchParams.get('q') || '').trim();
-    if (!keyword) {
+    if (!keyword || (hideAdult && isExplicitAdultQuery(keyword))) {
       return new Response(
         JSON.stringify({ source, items: [], page: 1, totalPages: 1, totalItems: 0 }),
         { status: 200, headers: JSON_HEADERS }
@@ -700,16 +798,25 @@ async function handleMovieRequest(
     if (sortLang) params.set('sort_lang', sortLang);
 
     try {
+      if (source === 'showbox') {
+        const data = await handleShowboxSearch(keyword, hideAdult);
+        return new Response(JSON.stringify(data), {
+          status: 200,
+          headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=180, s-maxage=180' },
+        });
+      }
       if (source === 'cobephim') {
         const data = await runHealed('cobephim', (urls) => handleCobephimSearch(keyword, urls));
-        return new Response(JSON.stringify(data), {
+        const safeItems = filterItemsForSafety(Array.isArray(data?.items) ? data.items : []);
+        return new Response(JSON.stringify({ ...data, items: safeItems }), {
           status: 200,
           headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=180, s-maxage=180' },
         });
       }
       if (source === 'nguonc') {
         const data = await runHealed('nguonc', (urls) => handleNguoncSearch(keyword, urls));
-        return new Response(JSON.stringify(data), {
+        const safeItems = filterItemsForSafety(Array.isArray(data?.items) ? data.items : []);
+        return new Response(JSON.stringify({ ...data, items: safeItems }), {
           status: 200,
           headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=180, s-maxage=180' },
         });
@@ -725,9 +832,11 @@ async function handleMovieRequest(
           : Array.isArray(res?.data?.items)
           ? res.data.items
           : [];
-        const items = rawItems
-          .map((it: any) => normalizeMovieItem(it, imgDomain, 'vsmov'))
-          .filter((x: any) => x.slug);
+        const items = filterItemsForSafety(
+          rawItems
+            .map((it: any) => normalizeMovieItem(it, imgDomain, 'vsmov'))
+            .filter((x: any) => x.slug)
+        );
         const pag = res?.pagination || res?.data?.params?.pagination || {};
 
         return new Response(
@@ -756,9 +865,11 @@ async function handleMovieRequest(
       const data = res?.data || {};
       const imgDomain = data.APP_DOMAIN_CDN_IMAGE || CDN_IMAGE_BASE;
       const items = Array.isArray(data.items)
-        ? data.items
-            .map((it: any) => normalizeMovieItem(it, imgDomain, 'kkphim'))
-            .filter((x: any) => x.slug)
+        ? filterItemsForSafety(
+            data.items
+              .map((it: any) => normalizeMovieItem(it, imgDomain, 'kkphim'))
+              .filter((x: any) => x.slug)
+          )
         : [];
       const pag = data?.params?.pagination || {};
 
@@ -808,16 +919,38 @@ async function handleMovieRequest(
   // =========================================================================
   if (action === 'detail') {
     const slug = (reqUrl.searchParams.get('slug') || '').trim().toLowerCase();
-    if (!slug || !isSafeSlug(slug, source === 'nguonc')) {
+    if (!slug || !isSafeSlug(slug, source === 'nguonc' || source === 'showbox')) {
       return new Response(JSON.stringify({ error: 'Slug phim không hợp lệ' }), {
         status: 400,
         headers: JSON_HEADERS,
       });
     }
 
+    if (source === 'showbox') {
+      try {
+        const reg = await getSourceRegistry(env);
+        const detail = await handleShowboxDetail(slug, resolveMovieSourceUrls(reg), hideAdult);
+        return new Response(JSON.stringify(detail), {
+          status: 200,
+          headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=180, s-maxage=180' },
+        });
+      } catch (err: any) {
+        return new Response(
+          JSON.stringify({ error: err?.message || 'Không tải được chi tiết phim Quốc tế 4K' }),
+          { status: 500, headers: JSON_HEADERS }
+        );
+      }
+    }
+
     if (source === 'cobephim') {
       try {
         const detail = await runHealed('cobephim', (urls) => handleCobephimDetail(slug, urls));
+        if (hideAdult && isAdultNormalizedMovie(detail)) {
+          return new Response(
+            JSON.stringify({ error: 'Nội dung 18+ đã được ẩn bởi Chế độ Gia đình.' }),
+            { status: 403, headers: JSON_HEADERS }
+          );
+        }
         return new Response(JSON.stringify(detail), {
           status: 200,
           headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=180, s-maxage=180' },
@@ -833,6 +966,12 @@ async function handleMovieRequest(
     if (source === 'nguonc') {
       try {
         const detail = await runHealed('nguonc', (urls) => handleNguoncDetail(slug, urls));
+        if (hideAdult && isAdultNormalizedMovie(detail)) {
+          return new Response(
+            JSON.stringify({ error: 'Nội dung 18+ đã được ẩn bởi Chế độ Gia đình.' }),
+            { status: 403, headers: JSON_HEADERS }
+          );
+        }
         return new Response(JSON.stringify(detail), {
           status: 200,
           headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=180, s-maxage=180' },
@@ -860,6 +999,13 @@ async function handleMovieRequest(
 
       const imgDomain = source === 'vsmov' ? VSMOV_IMAGE_BASE : CDN_IMAGE_BASE;
       const baseItem = normalizeMovieItem(m, imgDomain, source);
+      if (hideAdult && (detectAdultFromRawJson(m) || isAdultNormalizedMovie(baseItem))) {
+        return new Response(
+          JSON.stringify({ error: 'Nội dung 18+ đã được ẩn bởi Chế độ Gia đình.' }),
+          { status: 403, headers: JSON_HEADERS }
+        );
+      }
+      const rawImdbId = typeof m?.imdb?.id === 'string' ? m.imdb.id.trim() : '';
       const servers = Array.isArray(res?.episodes)
         ? res.episodes
             .map((srv: any) => ({
@@ -878,6 +1024,14 @@ async function handleMovieRequest(
             }))
             .filter((srv: any) => srv.episodes.length > 0)
         : [];
+      if (
+        /^tt\d{5,12}$/i.test(rawImdbId) &&
+        baseItem.type !== 'series' &&
+        baseItem.type !== 'tv' &&
+        servers.every((s) => s.episodes.length <= 1)
+      ) {
+        servers.push(...buildMovieTierServers(rawImdbId).slice(0, 2));
+      }
 
       const detail = {
         ...baseItem,
@@ -1183,13 +1337,199 @@ async function handleMovieRequest(
   }
 
   // =========================================================================
-  // 8. ACTION = RESOLVE-K20 (Tương thích ngược)
+  // 8. ACTION = RESOLVE-K20 / SHOWBOX MULTI-ENGINE (NoTorrent + MovieBox + 4KHDHub + CNCVerse)
   // =========================================================================
   if (action === 'resolve-k20') {
-    return new Response(
-      JSON.stringify({ error: 'Nguồn K20 cũ đã chuyển sang NguonC HLS, vui lòng mở lại phim.' }),
-      { status: 410, headers: JSON_HEADERS }
-    );
+    const mediaType = (reqUrl.searchParams.get('type') || 'movie').trim().toLowerCase();
+    const rawId = (reqUrl.searchParams.get('id') || '').trim();
+    if (!rawId) {
+      return new Response(JSON.stringify({ error: 'Thiếu mã phim Quốc tế' }), {
+        status: 400,
+        headers: JSON_HEADERS,
+      });
+    }
+    try {
+      const resolved = await resolveShowboxStreams(mediaType, rawId);
+      return new Response(JSON.stringify(resolved), {
+        status: 200,
+        headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=120, s-maxage=120' },
+      });
+    } catch (err: any) {
+      return new Response(
+        JSON.stringify({ error: err?.message || 'Lỗi tải luồng Quốc tế 4K/1080p', streams: [] }),
+        { status: 500, headers: JSON_HEADERS }
+      );
+    }
+  }
+
+  // =========================================================================
+  // 9. ACTION = SUB-VTT (Same-Origin CORS + tự chuyển đổi .SRT -> WebVTT cho Safari/CarPlay/VF5)
+  // =========================================================================
+  if (action === 'sub-vtt') {
+    const corsOrigin = getTrustedCorsOrigin(request);
+    if (!isTrustedAppRequest(request, { allowAppleMediaUa: true })) {
+      return new Response('Forbidden', { status: 403 });
+    }
+    const targetUrl = (reqUrl.searchParams.get('url') || '').trim();
+    if (!isSafeExternalHttpUrl(targetUrl)) {
+      return new Response('Invalid subtitle URL', { status: 400 });
+    }
+    try {
+      const { response: r } = await safeFetchExternal(
+        targetUrl,
+        {
+          headers: { 'User-Agent': UA, Accept: 'text/vtt,text/plain,*/*' },
+          signal: AbortSignal.timeout(7000),
+        },
+        4
+      );
+      if (!r.ok) return new Response('Subtitle HTTP error', { status: 500 });
+      const readRes = await readTextLimited(r, 1024 * 1024);
+      if (!readRes.ok) return new Response('Subtitle too large', { status: 413 });
+      const vtt = convertSrtToWebVtt(readRes.text);
+      return new Response(vtt, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/vtt; charset=utf-8',
+          'Access-Control-Allow-Origin': corsOrigin,
+          Vary: 'Origin',
+          'Cache-Control': 'public, max-age=3600, s-maxage=3600',
+        },
+      });
+    } catch {
+      return new Response('WEBVTT\n\n', { status: 500 });
+    }
+  }
+
+  // =========================================================================
+  // 10. ACTION = PROXY-HLS & PROXY-MEDIA (Same-Origin + SSRF-safe proxy cho luồng Quốc tế cần Referer/Token)
+  // =========================================================================
+  if (action === 'proxy-hls' || action === 'proxy-media') {
+    const corsOrigin = getTrustedCorsOrigin(request);
+    if (!isTrustedAppRequest(request, { allowAppleMediaUa: true })) {
+      return new Response('Forbidden', { status: 403 });
+    }
+    const targetUrl = (reqUrl.searchParams.get('url') || '').trim();
+    if (!isSafeExternalHttpUrl(targetUrl)) {
+      return new Response('Invalid media URL', { status: 400 });
+    }
+    const ref = (reqUrl.searchParams.get('ref') || '').trim();
+    const tok = (reqUrl.searchParams.get('tok') || '').trim();
+    const customUa = (reqUrl.searchParams.get('ua') || '').replace(/[\r\n]/g, '').trim();
+    const orig = (reqUrl.searchParams.get('orig') || '').trim();
+    const range = request.headers.get('Range');
+
+    const upHeaders: Record<string, string> = {
+      'User-Agent': customUa && customUa.length <= 240 ? customUa : UA,
+      Accept: '*/*',
+    };
+    if (ref && isSafeExternalHttpUrl(ref)) upHeaders['Referer'] = ref;
+    if (orig && isSafeExternalHttpUrl(orig)) upHeaders['Origin'] = orig;
+    if (tok && tok.length <= 512) upHeaders['X-MB-Token'] = tok;
+    if (range) upHeaders['Range'] = range;
+
+    try {
+      const { response: up, finalUrl } = await safeFetchExternal(
+        targetUrl,
+        {
+          method: 'GET',
+          headers: upHeaders,
+          signal: AbortSignal.timeout(14000),
+        },
+        4
+      );
+      if (!up.ok && up.status !== 206) {
+        try {
+          await up.body?.cancel();
+        } catch {}
+        return new Response('Upstream media error', { status: 500 });
+      }
+
+      const ct = (up.headers.get('content-type') || '').toLowerCase();
+      if (
+        action === 'proxy-hls' ||
+        ct.includes('mpegurl') ||
+        /\.m3u8(\?|$)/i.test(finalUrl)
+      ) {
+        const readRes = await readTextLimited(up, 1024 * 1024);
+        if (!readRes.ok) return new Response('Playlist too large', { status: 413 });
+        const rewritten = readRes.text
+          .split(/\r?\n/)
+          .map((rawLine) => {
+            const line = rawLine.trim();
+            if (!line) return '';
+            if (line.startsWith('#')) {
+              return line.replace(/URI="([^"]+)"/gi, (_m, u) => {
+                const abs = resolveAbsoluteUrl(finalUrl, u);
+                const p = new URLSearchParams({ action: 'proxy-media', url: abs });
+                if (ref) p.set('ref', ref);
+                if (tok) p.set('tok', tok);
+                if (customUa) p.set('ua', customUa);
+                if (orig) p.set('orig', orig);
+                return `URI="/api/movie?${p.toString()}"`;
+              });
+            }
+            const abs = resolveAbsoluteUrl(finalUrl, line);
+            const isChildM3u8 = /\.m3u8(\?|$)/i.test(abs);
+            const p = new URLSearchParams({
+              action: isChildM3u8 ? 'proxy-hls' : 'proxy-media',
+              url: abs,
+            });
+            if (ref) p.set('ref', ref);
+            if (tok) p.set('tok', tok);
+            if (customUa) p.set('ua', customUa);
+            if (orig) p.set('orig', orig);
+            return `/api/movie?${p.toString()}`;
+          })
+          .join('\n');
+
+        return new Response(rewritten, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
+            'Access-Control-Allow-Origin': corsOrigin,
+            Vary: 'Origin',
+            'Cache-Control': 'public, max-age=60, s-maxage=60',
+          },
+        });
+      }
+
+      if (ct.includes('dash+xml') || /\.mpd(\?|$)/i.test(finalUrl)) {
+        const readRes = await readTextLimited(up, 1024 * 1024);
+        if (!readRes.ok) return new Response('MPD too large', { status: 413 });
+        const baseDir = finalUrl.slice(0, finalUrl.lastIndexOf('/') + 1);
+        let mpdXml = readRes.text;
+        if (!/<BaseURL>/i.test(mpdXml) && baseDir.startsWith('http')) {
+          mpdXml = mpdXml.replace(/(<MPD\b[^>]*>)/i, `$1<BaseURL>${baseDir}</BaseURL>`);
+        }
+        return new Response(mpdXml, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/dash+xml; charset=utf-8',
+            'Access-Control-Allow-Origin': corsOrigin,
+            Vary: 'Origin',
+            'Cache-Control': 'public, max-age=60, s-maxage=60',
+          },
+        });
+      }
+
+      const outHeaders = new Headers();
+      outHeaders.set('Access-Control-Allow-Origin', corsOrigin);
+      outHeaders.set('Vary', 'Origin');
+      outHeaders.set('Content-Type', up.headers.get('content-type') || 'application/octet-stream');
+      const cl = up.headers.get('content-length');
+      const cr = up.headers.get('content-range');
+      const ar = up.headers.get('accept-ranges');
+      if (cl) outHeaders.set('Content-Length', cl);
+      if (cr) outHeaders.set('Content-Range', cr);
+      if (ar) outHeaders.set('Accept-Ranges', ar);
+      return new Response(up.body, {
+        status: up.status,
+        headers: outHeaders,
+      });
+    } catch {
+      return new Response('Media proxy failure', { status: 500 });
+    }
   }
 
   return new Response(JSON.stringify({ error: 'Unknown action' }), {

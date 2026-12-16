@@ -47,6 +47,7 @@ import { formatSeconds } from '../services/api';
 import { pushExtrasSyncData } from '../services/sync';
 import { MoviePlayerStage } from './MoviePlayerStage';
 import { getCarTheme } from '../utils/theme';
+import { isAdultMovieClient } from '../utils/adultFilter';
 
 export interface MovieExternalCommand {
   nonce: number;
@@ -61,6 +62,7 @@ interface MoviesViewProps {
   syncCode?: string;
   syncPullNonce?: number;
   moviePreferDub?: boolean;
+  hideAdultContent?: boolean;
   drivingVideoLock?: boolean;
   currentSpeedKmh?: number | null;
   externalCommand?: MovieExternalCommand | null;
@@ -87,11 +89,13 @@ const MOVIE_SOURCE_OPTIONS: Array<{
   { id: 'vsmov', icon: '🍿', label: 'VSMov', activeClass: 'bg-rose-600 text-white shadow' },
   { id: 'cobephim', icon: '🎀', label: 'CoBePhim', activeClass: 'bg-fuchsia-600 text-white shadow' },
   { id: 'nguonc', icon: '⚡', label: 'NguonC', activeClass: 'bg-amber-500 text-slate-950 shadow' },
+  { id: 'showbox', icon: '🌍', label: 'Quốc tế 4K', activeClass: 'bg-cyan-500 text-slate-950 shadow' },
 ];
 
 function getSourceLabel(src: MovieSource): string {
   if (src === 'vsmov') return 'VSMov';
   if (src === 'cobephim') return 'CoBePhim';
+  if (src === 'showbox') return 'Quốc tế 4K';
   if (src === 'nguonc' || src === 'k20') return 'NguonC';
   return 'KKPhim';
 }
@@ -99,6 +103,7 @@ function getSourceLabel(src: MovieSource): string {
 function getSourceBadgeClass(src: MovieSource): string {
   if (src === 'vsmov') return 'bg-rose-600 text-white';
   if (src === 'cobephim') return 'bg-fuchsia-600 text-white';
+  if (src === 'showbox') return 'bg-cyan-500 text-slate-950';
   if (src === 'nguonc' || src === 'k20') return 'bg-amber-500 text-slate-950';
   return 'bg-violet-600 text-white';
 }
@@ -110,6 +115,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
   syncCode = '',
   syncPullNonce = 0,
   moviePreferDub = true,
+  hideAdultContent = true,
   drivingVideoLock = false,
   currentSpeedKmh = null,
   externalCommand = null,
@@ -117,11 +123,16 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
   const theme = getCarTheme(isLightTheme);
   const browseScrollRef = useRef<HTMLDivElement>(null);
 
-  // 4 kho phim hoạt động 100% chuẩn CarPlay: KKPhim | VSMov | CoBePhim | NguonC (tự động chuyển 'k20' cũ sang 'nguonc')
+  // 5 kho phim hoạt động 100% chuẩn CarPlay: KKPhim | VSMov | CoBePhim | NguonC | Quốc tế 4K
   const [movieSource, setMovieSourceState] = useState<MovieSource>(() => {
     try {
       const saved = localStorage.getItem('carhub_movie_source');
-      if (saved === 'vsmov' || saved === 'cobephim' || saved === 'nguonc') {
+      if (
+        saved === 'vsmov' ||
+        saved === 'cobephim' ||
+        saved === 'nguonc' ||
+        saved === 'showbox'
+      ) {
         return saved;
       }
       if (saved === 'k20') {
@@ -168,6 +179,8 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
         ? '🎀 Đã chuyển sang CoBePhim (Song Ngữ & Đa Server KK/VS)'
         : nextSource === 'nguonc'
         ? '⚡ Đã chuyển sang NguonC (33.800+ phim & Tự ghép HLS Sạch QC)'
+        : nextSource === 'showbox'
+        ? '🌍 Đã chuyển sang Quốc tế 4K (Đa nguồn 4K/1080p + Phụ đề Việt & Vietsub)'
         : '🎬 Đã chuyển sang KKPhim (1080p HLS Sạch QC)'
     );
   };
@@ -184,9 +197,17 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
   const [isLoadingList, setIsLoadingList] = useState<boolean>(false);
   const [listError, setListError] = useState<string | null>(null);
 
-  // Lịch sử xem & Phim yêu thích đa nguồn (localStorage)
+  // Lịch sử xem & Phim yêu thích đa nguồn (localStorage) + Lọc tức thì khi bật Chế độ Gia đình 18+
   const [history, setHistory] = useState<MovieWatchHistoryItem[]>(() => loadMovieHistory());
   const [favorites, setFavorites] = useState<MovieItem[]>(() => loadMovieFavorites());
+  const visibleFavorites = useMemo(
+    () => (hideAdultContent ? favorites.filter((x) => !isAdultMovieClient(x)) : favorites),
+    [favorites, hideAdultContent]
+  );
+  const visibleHistory = useMemo(
+    () => (hideAdultContent ? history.filter((x) => !isAdultMovieClient(x)) : history),
+    [history, hideAdultContent]
+  );
   const favoriteSet = useMemo(
     () => new Set(favorites.map((x) => getMovieKey(x.source, x.slug))),
     [favorites]
@@ -223,7 +244,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [movieSource]);
+  }, [movieSource, hideAdultContent]);
 
   // Tải danh sách phim theo nguồn / tab / từ khóa / bộ lọc / trang
   useEffect(() => {
@@ -234,9 +255,9 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
       setIsLoadingList(true);
       setListError(null);
       try {
-        // Tìm gộp cả 4 kho phim song song (KKPhim + VSMov + CoBePhim + NguonC) khi có từ khóa & bật chế độ gộp!
+        // Tìm gộp cả 5 kho phim song song (KKPhim + VSMov + CoBePhim + NguonC + Quốc tế 4K) khi có từ khóa & bật chế độ gộp!
         if (searchKeyword && searchAllSources) {
-          const sources: MovieSource[] = ['kkphim', 'vsmov', 'cobephim', 'nguonc'];
+          const sources: MovieSource[] = ['kkphim', 'vsmov', 'cobephim', 'nguonc', 'showbox'];
           const settled = await Promise.allSettled(
             sources.map((src) =>
               fetchMovieList({
@@ -291,8 +312,8 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
           page,
           limit: 24,
           category: selectedGenre,
-          country: selectedCountry,
-          year: movieSource === 'cobephim' ? '' : selectedYear,
+          country: movieSource === 'showbox' ? '' : selectedCountry,
+          year: movieSource === 'cobephim' || movieSource === 'showbox' ? '' : selectedYear,
           sortLang: movieSource === 'kkphim' ? selectedSortLang : '',
           keyword: searchKeyword,
         });
@@ -334,12 +355,13 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
     searchKeyword,
     searchAllSources,
     reloadNonce,
+    hideAdultContent,
   ]);
 
   const activeFiltersCount =
     (selectedGenre ? 1 : 0) +
-    (selectedCountry ? 1 : 0) +
-    (movieSource !== 'cobephim' && selectedYear ? 1 : 0) +
+    (movieSource !== 'showbox' && selectedCountry ? 1 : 0) +
+    (movieSource !== 'cobephim' && movieSource !== 'showbox' && selectedYear ? 1 : 0) +
     (movieSource === 'kkphim' && selectedSortLang ? 1 : 0);
 
   const clearAllFilters = () => {
@@ -695,7 +717,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
 
           {movieDetail && (
             <div className="flex items-center gap-1.5 shrink-0">
-              {(['kkphim', 'vsmov', 'cobephim', 'nguonc'] as MovieSource[])
+              {(['kkphim', 'vsmov', 'cobephim', 'nguonc', 'showbox'] as MovieSource[])
                 .filter((s) => s !== activeSrc)
                 .slice(0, 2)
                 .map((other) => (
@@ -1048,7 +1070,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
 
   const displayedList: MovieItem[] =
     libraryMode === 'favorites'
-      ? favorites
+      ? visibleFavorites
       : libraryMode === 'browse'
       ? items
       : [];
@@ -1074,6 +1096,10 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
                   ? isLightTheme
                     ? 'bg-amber-100 border-amber-300 text-amber-800'
                     : 'bg-amber-500/20 border-amber-400/45 text-amber-300'
+                  : movieSource === 'showbox'
+                  ? isLightTheme
+                    ? 'bg-cyan-100 border-cyan-300 text-cyan-800'
+                    : 'bg-cyan-500/20 border-cyan-400/45 text-cyan-300'
                   : isLightTheme
                   ? 'bg-violet-100 border-violet-300 text-violet-700'
                   : 'bg-violet-500/20 border-violet-400/45 text-violet-300'
@@ -1096,11 +1122,13 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
               </div>
               <p className={`text-[0.7rem] sm:text-xs font-semibold truncate ${theme.textSub}`}>
                 {libraryMode === 'favorites'
-                  ? `Phim yêu thích đã lưu (${favorites.length})`
+                  ? `Phim yêu thích đã lưu (${visibleFavorites.length})`
                   : libraryMode === 'history'
-                  ? `Lịch sử phim đang xem (${history.length})`
+                  ? `Lịch sử phim đang xem (${visibleHistory.length})`
                   : searchKeyword
                   ? `Kết quả "${searchKeyword}" (${totalItems} phim)`
+                  : movieSource === 'showbox'
+                  ? 'Quốc tế 4K/1080p • Đa nguồn NoTorrent/MovieBox + Phụ đề Việt'
                   : movieSource === 'nguonc'
                   ? `${totalItems > 0 ? `${totalItems.toLocaleString('vi-VN')} phim` : '33.800+ phim'} • Tự ghép HLS Sạch QC`
                   : movieSource === 'cobephim'
@@ -1148,10 +1176,11 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
             />
             <input
               type="search"
+              aria-label="Tìm tên phim hoặc diễn viên trên cả 5 kho phim"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Tìm tên phim, diễn viên trên cả 4 kho..."
-              className={`w-full h-10 pl-9 pr-8 rounded-xl border text-xs font-bold focus:outline-none ${theme.input}`}
+              placeholder="Tìm tên phim, diễn viên trên cả 5 kho..."
+              className={`w-full h-10 pl-9 pr-8 rounded-xl border text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${theme.input}`}
             />
             {(searchInput || searchKeyword) && (
               <button
@@ -1178,13 +1207,13 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
                   const next = !prev;
                   onNotifyToast(
                     next
-                      ? '🔎 Tìm kiếm gộp song song cả 4 kho phim (KKPhim + VSMov + CoBePhim + NguonC)'
+                      ? '🔎 Tìm kiếm gộp song song cả 5 kho phim (KKPhim + VSMov + CoBePhim + NguonC + Quốc tế 4K)'
                       : `🎯 Chỉ tìm riêng trong nguồn ${getSourceLabel(movieSource)}`
                   );
                   return next;
                 });
               }}
-              title="Bật để 1 lần tìm quét cả 4 kho phim cùng lúc"
+              title="Bật để 1 lần tìm quét cả 5 kho phim cùng lúc"
               className={`h-10 px-2.5 rounded-xl border text-xs font-extrabold flex items-center gap-1 active:scale-95 transition shrink-0 ${
                 searchAllSources
                   ? 'bg-amber-500 border-amber-400 text-slate-950 shadow'
@@ -1192,8 +1221,8 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
               }`}
             >
               <span>🔎</span>
-              <span className="movies-btn-short">{searchAllSources ? '4' : '1'}</span>
-              <span className="movies-btn-label">{searchAllSources ? '4 nguồn' : '1 nguồn'}</span>
+              <span className="movies-btn-short">{searchAllSources ? '5' : '1'}</span>
+              <span className="movies-btn-label">{searchAllSources ? '5 nguồn' : '1 nguồn'}</span>
             </button>
 
             {/* Bộ lọc nâng cao cho cả 4 nguồn phim */}
@@ -1234,7 +1263,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
             >
               <Clock className="w-4 h-4 shrink-0" />
               <span className="movies-btn-label">Đang xem</span>
-              {history.length > 0 && <span className="tabular-nums">({history.length})</span>}
+              {visibleHistory.length > 0 && <span className="tabular-nums">({visibleHistory.length})</span>}
             </button>
 
             {/* Phim yêu thích */}
@@ -1251,7 +1280,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
             >
               <Heart className={`w-4 h-4 shrink-0 ${libraryMode === 'favorites' ? 'fill-white' : ''}`} />
               <span className="movies-btn-label">Yêu thích</span>
-              {favorites.length > 0 && <span className="tabular-nums">({favorites.length})</span>}
+              {visibleFavorites.length > 0 && <span className="tabular-nums">({visibleFavorites.length})</span>}
             </button>
 
             {/* Làm mới */}
@@ -1300,6 +1329,8 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
                     ? 'bg-fuchsia-600 text-white border-fuchsia-500 shadow'
                     : movieSource === 'nguonc'
                     ? 'bg-amber-500 text-slate-950 border-amber-400 shadow'
+                    : movieSource === 'showbox'
+                    ? 'bg-cyan-500 text-slate-950 border-cyan-400 shadow'
                     : 'bg-violet-600 text-white border-violet-500 shadow'
                   : theme.chipIdle
               }`}
@@ -1317,6 +1348,8 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
           className={`shrink-0 rounded-2xl border p-3 grid gap-2 animate-ios-sheet-in ${
             movieSource === 'kkphim'
               ? 'grid-cols-2 sm:grid-cols-4 lg:grid-cols-5'
+              : movieSource === 'showbox'
+              ? 'grid-cols-2'
               : movieSource === 'cobephim'
               ? 'grid-cols-2 sm:grid-cols-3'
               : 'grid-cols-2 sm:grid-cols-4'
@@ -1343,28 +1376,30 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
             </select>
           </label>
 
-          <label className="flex flex-col gap-1">
-            <span className={`text-[0.68rem] font-extrabold flex items-center gap-1 ${theme.textSub}`}>
-              <Globe className="w-3.5 h-3.5" /> Quốc gia
-            </span>
-            <select
-              value={selectedCountry}
-              onChange={(e) => {
-                setSelectedCountry(e.target.value);
-                setPage(1);
-              }}
-              className={`min-h-[2.35rem] px-2.5 rounded-xl border text-xs font-bold focus:outline-none ${theme.input}`}
-            >
-              <option value="">Tất cả quốc gia</option>
-              {countries.map((c) => (
-                <option key={c.slug} value={c.slug}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          {movieSource !== 'showbox' && (
+            <label className="flex flex-col gap-1">
+              <span className={`text-[0.68rem] font-extrabold flex items-center gap-1 ${theme.textSub}`}>
+                <Globe className="w-3.5 h-3.5" /> Quốc gia
+              </span>
+              <select
+                value={selectedCountry}
+                onChange={(e) => {
+                  setSelectedCountry(e.target.value);
+                  setPage(1);
+                }}
+                className={`min-h-[2.35rem] px-2.5 rounded-xl border text-xs font-bold focus:outline-none ${theme.input}`}
+              >
+                <option value="">Tất cả quốc gia</option>
+                {countries.map((c) => (
+                  <option key={c.slug} value={c.slug}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
 
-          {movieSource !== 'cobephim' && (
+          {movieSource !== 'cobephim' && movieSource !== 'showbox' && (
             <label className="flex flex-col gap-1">
               <span className={`text-[0.68rem] font-extrabold flex items-center gap-1 ${theme.textSub}`}>
                 <Calendar className="w-3.5 h-3.5" /> Năm
@@ -1435,7 +1470,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
       >
         {/* CHẾ ĐỘ LỊCH SỬ ĐANG XEM */}
         {libraryMode === 'history' ? (
-          history.length === 0 ? (
+          visibleHistory.length === 0 ? (
             <div className="py-16 flex flex-col items-center justify-center text-center gap-2">
               <Clock className={`w-10 h-10 ${theme.textMuted}`} />
               <p className={`text-sm font-bold ${theme.textSub}`}>
@@ -1444,7 +1479,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
-              {history.map((h) => {
+              {visibleHistory.map((h) => {
                 const hSrc = h.source || 'kkphim';
                 const pct =
                   h.duration > 0 ? Math.min(100, Math.round((h.currentTime / h.duration) * 100)) : 0;
@@ -1610,7 +1645,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
             {libraryMode === 'browse' &&
               page === 1 &&
               !searchKeyword &&
-              history.length > 0 && (
+              visibleHistory.length > 0 && (
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <h3 className={`text-sm font-black flex items-center gap-1.5 ${theme.text}`}>
@@ -1621,11 +1656,11 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
                       onClick={() => setLibraryMode('history')}
                       className={`text-xs font-extrabold ${theme.textSub} hover:underline`}
                     >
-                      Xem tất cả ({history.length})
+                      Xem tất cả ({visibleHistory.length})
                     </button>
                   </div>
                   <div className="flex items-stretch gap-2.5 overflow-x-auto no-scrollbar pb-1">
-                    {history.slice(0, 8).map((h) => {
+                    {visibleHistory.slice(0, 8).map((h) => {
                       const hSrc = h.source || 'kkphim';
                       const pct =
                         h.duration > 0

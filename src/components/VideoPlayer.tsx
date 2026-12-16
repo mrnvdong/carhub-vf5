@@ -106,6 +106,9 @@ import { CockpitView, VideoSlotRect } from './CockpitView';
 import type { Vf5ToolsTab } from './Vf5ToolsModal';
 import type { MovieExternalCommand } from './MoviesView';
 import { getCarTheme } from '../utils/theme';
+import { loadHideAdultContent, saveHideAdultContent } from '../utils/adultFilter';
+import { clearMovieCaches } from '../services/movie';
+import { clearTvPlaylistCache } from '../services/tv';
 import {
   getHazardKindMeta,
   loadCustomHazards,
@@ -788,6 +791,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [customHazards, setCustomHazards] = useState<CustomHazardPin[]>(() => loadCustomHazards());
   const [drivingVideoLock, setDrivingVideoLock] = useState<boolean>(() => loadDrivingVideoLock());
   const [moviePreferDub, setMoviePreferDub] = useState<boolean>(() => loadMoviePreferDub());
+  const [hideAdultContent, setHideAdultContent] = useState<boolean>(() => loadHideAdultContent());
   const [showVf5Tools, setShowVf5Tools] = useState<boolean>(false);
   const [vf5ToolsTab, setVf5ToolsTab] = useState<Vf5ToolsTab>('ev');
   const [showHud, setShowHud] = useState<boolean>(false);
@@ -4851,7 +4855,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             fallback={
               <div className="flex-1 flex items-center justify-center gap-2 text-sm font-bold opacity-70">
                 <Loader2 className="w-5 h-5 animate-spin text-violet-400" />
-                <span>Đang mở Rạp Phim 4 nguồn...</span>
+                <span>Đang mở Rạp Phim 5 nguồn...</span>
               </div>
             }
           >
@@ -4862,6 +4866,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               syncCode={syncCode}
               syncPullNonce={syncPullNonce}
               moviePreferDub={moviePreferDub}
+              hideAdultContent={hideAdultContent}
               drivingVideoLock={drivingVideoLock}
               currentSpeedKmh={telemetry.speedKmh}
               externalCommand={movieCommand}
@@ -5384,6 +5389,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   next
                     ? '🎙️ Luôn ưu tiên bản Phim Thuyết Minh / Lồng Tiếng'
                     : '🎬 Chọn server mặc định khi mở phim'
+                );
+                return next;
+              });
+            }}
+            hideAdultContent={hideAdultContent}
+            onToggleHideAdultContent={() => {
+              setHideAdultContent((v) => {
+                const next = !v;
+                saveHideAdultContent(next);
+                clearMovieCaches();
+                clearTvPlaylistCache();
+                tvController.reloadPlaylist();
+                showToast(
+                  next
+                    ? '🔞 Đã bật Chế độ Gia đình — tự động ẩn phim & kênh 18+'
+                    : '🔓 Đã tắt bộ lọc phim 18+'
                 );
                 return next;
               });

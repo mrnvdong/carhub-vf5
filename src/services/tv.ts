@@ -1,4 +1,5 @@
 import { TvChannel, TvPingResult, TvPlaylistData, TvResolvedStream } from '../types';
+import { loadHideAdultContent } from '../utils/adultFilter';
 
 export const DEFAULT_TV_PLAYLIST_URL = 'https://tinyurl.com/vmt47';
 
@@ -11,8 +12,15 @@ export function buildTvProxyUrl(channel: TvChannel, targetUrl?: string): string 
   return `/api/tv?${params.toString()}`;
 }
 
-const TV_PLAYLIST_CACHE_KEY = 'carhub_tv_playlist_cache_v1';
+const TV_PLAYLIST_CACHE_KEY = 'carhub_tv_playlist_cache_v2';
 const TV_PLAYLIST_CACHE_TTL_MS = 30 * 60 * 1000;
+
+export function clearTvPlaylistCache(): void {
+  try {
+    localStorage.removeItem('carhub_tv_playlist_cache_v1');
+    localStorage.removeItem(TV_PLAYLIST_CACHE_KEY);
+  } catch {}
+}
 
 export async function fetchTvPlaylist(
   playlistUrl: string = DEFAULT_TV_PLAYLIST_URL,
@@ -20,6 +28,7 @@ export async function fetchTvPlaylist(
   forceRefresh = false
 ): Promise<{ data: TvPlaylistData | null; error?: string }> {
   const normalizedUrl = playlistUrl.trim() || DEFAULT_TV_PLAYLIST_URL;
+  const hideAdult = loadHideAdultContent();
   if (!forceRefresh) {
     try {
       const raw = localStorage.getItem(TV_PLAYLIST_CACHE_KEY);
@@ -27,6 +36,7 @@ export async function fetchTvPlaylist(
         const cached = JSON.parse(raw);
         if (
           cached?.url === normalizedUrl &&
+          Boolean(cached?.hideAdult ?? true) === hideAdult &&
           typeof cached?.ts === 'number' &&
           Date.now() - cached.ts < TV_PLAYLIST_CACHE_TTL_MS &&
           Array.isArray(cached?.data?.channels) &&
@@ -40,7 +50,7 @@ export async function fetchTvPlaylist(
 
   try {
     const res = await fetch(
-      `/api/tv?action=playlist&url=${encodeURIComponent(normalizedUrl)}`,
+      `/api/tv?action=playlist&url=${encodeURIComponent(normalizedUrl)}&hide_adult=${hideAdult ? '1' : '0'}`,
       { signal }
     );
     const ct = res.headers.get('content-type') || '';
@@ -67,7 +77,7 @@ export async function fetchTvPlaylist(
     try {
       localStorage.setItem(
         TV_PLAYLIST_CACHE_KEY,
-        JSON.stringify({ url: normalizedUrl, ts: Date.now(), data: resultData })
+        JSON.stringify({ url: normalizedUrl, hideAdult, ts: Date.now(), data: resultData })
       );
     } catch {}
     return { data: resultData };

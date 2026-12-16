@@ -152,7 +152,7 @@ export interface TvPingResult {
   reason?: string;
 }
 
-export type FootballSourceId = 'cola' | 'xoiche' | 'gavang' | 'xoilac' | 'sutbong';
+export type FootballSourceId = 'cola' | 'xoiche' | 'gavang' | 'xoilac' | 'sutbong' | 'fast';
 
 export interface FootballStreamOption {
   id: string;
@@ -295,7 +295,7 @@ export interface NewsTtsProviderInfo {
   voices: NewsTtsVoiceOption[];
 }
 
-export type MovieSource = 'kkphim' | 'vsmov' | 'cobephim' | 'nguonc' | 'k20';
+export type MovieSource = 'kkphim' | 'vsmov' | 'cobephim' | 'nguonc' | 'k20' | 'showbox';
 
 export type MovieListType =
   | 'moi-cap-nhat'
@@ -339,6 +339,7 @@ export interface MovieItem {
   rating: number;
   categories: MovieTaxon[];
   countries: MovieTaxon[];
+  isAdult?: boolean;
 }
 
 export interface MovieSubtitleTrack {
