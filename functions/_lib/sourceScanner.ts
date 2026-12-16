@@ -64,8 +64,22 @@ export interface ScanResult {
 
 export const SOURCE_REGISTRY_KV_KEY = 'source_domains:v1';
 export const MOVIE_SPEED_KV_KEY = 'movie_speed_telemetry:v1';
+export const SPORT_SPEED_KV_KEY = 'sport_speed_telemetry:v1';
+export const TV_SPEED_KV_KEY = 'tv_speed_telemetry:v1';
+export const MUSIC_SPEED_KV_KEY = 'music_speed_telemetry:v1';
 
 export type BenchmarkMovieSourceId = 'kkphim' | 'vsmov' | 'cobephim' | 'nguonc' | 'showbox';
+export type BenchmarkSportSourceId = 'cola' | 'xoiche' | 'gavang' | 'sutbong' | 'xoilac' | 'fast';
+export type BenchmarkTvCdnId =
+  | 'vtvdigital'
+  | 'dethich'
+  | 'freem3u'
+  | 'vnns'
+  | 'vietanhtv'
+  | 'hanoiiptv'
+  | 'hvt125'
+  | 'fast'
+  | 'vmttv';
 
 export const BENCHMARK_MOVIE_SOURCE_IDS: BenchmarkMovieSourceId[] = [
   'kkphim',
@@ -74,6 +88,91 @@ export const BENCHMARK_MOVIE_SOURCE_IDS: BenchmarkMovieSourceId[] = [
   'vsmov',
   'nguonc',
 ];
+
+export const BENCHMARK_SPORT_SOURCE_IDS: BenchmarkSportSourceId[] = [
+  'cola',
+  'sutbong',
+  'xoiche',
+  'gavang',
+  'xoilac',
+  'fast',
+];
+
+export const BENCHMARK_TV_CDN_IDS: BenchmarkTvCdnId[] = [
+  'vtvdigital',
+  'fast',
+  'dethich',
+  'freem3u',
+  'vnns',
+  'vietanhtv',
+  'hanoiiptv',
+  'hvt125',
+  'vmttv',
+];
+
+export interface SportSourceSpeedMetric {
+  id: BenchmarkSportSourceId;
+  label: string;
+  ok: boolean;
+  apiLatencyMs: number;
+  streamTtfbMs: number;
+  throughputMbps: number;
+  liveMatches: number;
+  totalMatches: number;
+  speedScore: number;
+  tier: 'fast' | 'good' | 'slow' | 'down';
+  cdnHost?: string;
+  note?: string;
+  checkedAt: number;
+}
+
+export interface SportSpeedTelemetryDoc {
+  version: 1;
+  measuredBy: 'note8-vn' | 'default';
+  wanMode?: string;
+  updatedAt: number;
+  ranking: BenchmarkSportSourceId[];
+  metrics: Record<BenchmarkSportSourceId, SportSourceSpeedMetric>;
+}
+
+export interface TvCdnSpeedMetric {
+  id: BenchmarkTvCdnId;
+  label: string;
+  ok: boolean;
+  streamTtfbMs: number;
+  throughputMbps: number;
+  speedScore: number;
+  tier: 'fast' | 'good' | 'slow' | 'down';
+  cdnHost?: string;
+  note?: string;
+  checkedAt: number;
+}
+
+export interface TvSpeedTelemetryDoc {
+  version: 1;
+  measuredBy: 'note8-vn' | 'default';
+  wanMode?: string;
+  updatedAt: number;
+  ranking: BenchmarkTvCdnId[];
+  cdnMetrics: Record<BenchmarkTvCdnId, TvCdnSpeedMetric>;
+  resolvedVmttvUrl?: string;
+  healthyPlaylists?: string[];
+}
+
+export interface MusicSpeedTelemetryDoc {
+  ok: boolean;
+  relayConnected: boolean;
+  bestClient: string;
+  clientRanking: string[];
+  resolveLatencyMs: number;
+  streamTtfbMs: number;
+  throughputMbps: number;
+  speedScore: number;
+  edgeColo?: string;
+  cacheHits?: number;
+  cacheMisses?: number;
+  updatedAt: number;
+}
 
 export interface MovieSourceSpeedMetric {
   id: BenchmarkMovieSourceId;
@@ -107,7 +206,31 @@ const DEFAULT_MOVIE_LABELS: Record<BenchmarkMovieSourceId, string> = {
   showbox: 'Quốc tế 4K',
 };
 
+const DEFAULT_SPORT_LABELS: Record<BenchmarkSportSourceId, string> = {
+  cola: 'Cola TV',
+  xoiche: 'Xôi Chè',
+  gavang: 'Gà Vàng',
+  sutbong: 'Sút Bóng',
+  xoilac: 'Xôi Lạc',
+  fast: 'Quốc tế FAST',
+};
+
+const DEFAULT_TV_CDN_LABELS: Record<BenchmarkTvCdnId, string> = {
+  vtvdigital: 'VTV Digital',
+  dethich: 'CDN VN #1',
+  freem3u: 'CDN VN #2',
+  vnns: 'CDN FPT',
+  vietanhtv: 'VieON',
+  hanoiiptv: 'HaNoiIPTV',
+  hvt125: 'Relay VN',
+  fast: 'Global FAST',
+  vmttv: 'vmttv',
+};
+
 let memoryMovieSpeedCache: { doc: MovieSpeedTelemetryDoc; expiresAt: number } | null = null;
+let memorySportSpeedCache: { doc: SportSpeedTelemetryDoc; expiresAt: number } | null = null;
+let memoryTvSpeedCache: { doc: TvSpeedTelemetryDoc; expiresAt: number } | null = null;
+let memoryMusicSpeedCache: { doc: MusicSpeedTelemetryDoc; expiresAt: number } | null = null;
 
 export function buildDefaultMovieSpeedTelemetry(now = Date.now()): MovieSpeedTelemetryDoc {
   const defaultScores: Record<BenchmarkMovieSourceId, number> = {
@@ -242,8 +365,12 @@ export async function saveMovieSpeedTelemetry(
   rawPayload: any
 ): Promise<MovieSpeedTelemetryDoc> {
   const now = Date.now();
+  const movieRaw =
+    rawPayload?.movieSpeed && typeof rawPayload.movieSpeed === 'object'
+      ? rawPayload.movieSpeed
+      : rawPayload;
   const doc = sanitizeMovieSpeedTelemetry(
-    { ...rawPayload, measuredBy: 'note8-vn', updatedAt: now },
+    { ...movieRaw, measuredBy: 'note8-vn', updatedAt: now },
     now
   );
   memoryMovieSpeedCache = { doc, expiresAt: now + 45_000 };
@@ -252,6 +379,334 @@ export async function saveMovieSpeedTelemetry(
     await kv.put(MOVIE_SPEED_KV_KEY, JSON.stringify(doc));
   }
   return doc;
+}
+
+export function buildDefaultSportSpeedTelemetry(now = Date.now()): SportSpeedTelemetryDoc {
+  const defaultScores: Record<BenchmarkSportSourceId, number> = {
+    cola: 88,
+    sutbong: 85,
+    xoiche: 83,
+    fast: 86,
+    gavang: 80,
+    xoilac: 76,
+  };
+  const metrics = {} as Record<BenchmarkSportSourceId, SportSourceSpeedMetric>;
+  for (const id of BENCHMARK_SPORT_SOURCE_IDS) {
+    const sc = defaultScores[id];
+    metrics[id] = {
+      id,
+      label: DEFAULT_SPORT_LABELS[id],
+      ok: true,
+      apiLatencyMs: 320,
+      streamTtfbMs: 300,
+      throughputMbps: 0,
+      liveMatches: 0,
+      totalMatches: 0,
+      speedScore: sc,
+      tier: sc >= 78 ? 'fast' : 'good',
+      checkedAt: now,
+    };
+  }
+  return {
+    version: 1,
+    measuredBy: 'default',
+    updatedAt: now,
+    ranking: [...BENCHMARK_SPORT_SOURCE_IDS].sort(
+      (a, b) => metrics[b].speedScore - metrics[a].speedScore
+    ),
+    metrics,
+  };
+}
+
+export function sanitizeSportSpeedTelemetry(raw: any, now = Date.now()): SportSpeedTelemetryDoc {
+  const base = buildDefaultSportSpeedTelemetry(now);
+  if (!raw || typeof raw !== 'object') return base;
+  const rawMetrics = raw.metrics && typeof raw.metrics === 'object' ? raw.metrics : {};
+  const metrics = {} as Record<BenchmarkSportSourceId, SportSourceSpeedMetric>;
+
+  for (const id of BENCHMARK_SPORT_SOURCE_IDS) {
+    const m = rawMetrics[id];
+    if (!m || typeof m !== 'object') {
+      metrics[id] = base.metrics[id];
+      continue;
+    }
+    const ok = Boolean(m.ok);
+    const apiLatencyMs = Math.max(0, Math.min(30_000, Math.round(Number(m.apiLatencyMs) || 0)));
+    const streamTtfbMs = Math.max(0, Math.min(30_000, Math.round(Number(m.streamTtfbMs) || 0)));
+    const throughputMbps = Math.max(
+      0,
+      Math.min(1000, Math.round((Number(m.throughputMbps) || 0) * 100) / 100)
+    );
+    const speedScore = ok
+      ? Math.max(1, Math.min(100, Math.round(Number(m.speedScore) || 1)))
+      : 0;
+    const tier: 'fast' | 'good' | 'slow' | 'down' = !ok
+      ? 'down'
+      : speedScore >= 78
+      ? 'fast'
+      : speedScore >= 52
+      ? 'good'
+      : 'slow';
+
+    metrics[id] = {
+      id,
+      label: DEFAULT_SPORT_LABELS[id],
+      ok,
+      apiLatencyMs,
+      streamTtfbMs,
+      throughputMbps,
+      liveMatches: Math.max(0, Math.round(Number(m.liveMatches) || 0)),
+      totalMatches: Math.max(0, Math.round(Number(m.totalMatches) || 0)),
+      speedScore,
+      tier,
+      ...(typeof m.cdnHost === 'string' && m.cdnHost ? { cdnHost: m.cdnHost.slice(0, 80) } : {}),
+      ...(typeof m.note === 'string' && m.note ? { note: m.note.slice(0, 120) } : {}),
+      checkedAt: Number(m.checkedAt) > 0 ? Number(m.checkedAt) : now,
+    };
+  }
+
+  const ranking = [...BENCHMARK_SPORT_SOURCE_IDS].sort((a, b) => {
+    const ma = metrics[a];
+    const mb = metrics[b];
+    if (ma.ok !== mb.ok) return ma.ok ? -1 : 1;
+    if (mb.speedScore !== ma.speedScore) return mb.speedScore - ma.speedScore;
+    return mb.throughputMbps - ma.throughputMbps;
+  });
+
+  return {
+    version: 1,
+    measuredBy: raw.measuredBy === 'note8-vn' ? 'note8-vn' : 'default',
+    ...(typeof raw.wanMode === 'string' && raw.wanMode ? { wanMode: raw.wanMode.slice(0, 16) } : {}),
+    updatedAt: Number(raw.updatedAt) > 0 ? Number(raw.updatedAt) : now,
+    ranking,
+    metrics,
+  };
+}
+
+export async function getSportSpeedTelemetry(
+  env: any,
+  forceRefresh = false
+): Promise<SportSpeedTelemetryDoc> {
+  const now = Date.now();
+  if (!forceRefresh && memorySportSpeedCache && memorySportSpeedCache.expiresAt > now) {
+    return memorySportSpeedCache.doc;
+  }
+  const kv = env?.CARHUB_KV;
+  if (kv && typeof kv.get === 'function') {
+    try {
+      const rawStr = await kv.get(SPORT_SPEED_KV_KEY);
+      if (rawStr) {
+        const parsed = sanitizeSportSpeedTelemetry(JSON.parse(rawStr), now);
+        if (now - parsed.updatedAt < 2 * 3600 * 1000) {
+          memorySportSpeedCache = { doc: parsed, expiresAt: now + 45_000 };
+          return parsed;
+        }
+      }
+    } catch {}
+  }
+  const fallback = buildDefaultSportSpeedTelemetry(now);
+  memorySportSpeedCache = { doc: fallback, expiresAt: now + 30_000 };
+  return fallback;
+}
+
+export function buildDefaultTvSpeedTelemetry(now = Date.now()): TvSpeedTelemetryDoc {
+  const defaultScores: Record<BenchmarkTvCdnId, number> = {
+    vtvdigital: 95,
+    fast: 92,
+    dethich: 90,
+    freem3u: 88,
+    vnns: 86,
+    vietanhtv: 82,
+    hanoiiptv: 78,
+    hvt125: 74,
+    vmttv: 48,
+  };
+  const cdnMetrics = {} as Record<BenchmarkTvCdnId, TvCdnSpeedMetric>;
+  for (const id of BENCHMARK_TV_CDN_IDS) {
+    const sc = defaultScores[id];
+    cdnMetrics[id] = {
+      id,
+      label: DEFAULT_TV_CDN_LABELS[id],
+      ok: true,
+      streamTtfbMs: 250,
+      throughputMbps: 0,
+      speedScore: sc,
+      tier: sc >= 78 ? 'fast' : sc >= 52 ? 'good' : 'slow',
+      checkedAt: now,
+    };
+  }
+  return {
+    version: 1,
+    measuredBy: 'default',
+    updatedAt: now,
+    ranking: [...BENCHMARK_TV_CDN_IDS],
+    cdnMetrics,
+  };
+}
+
+export function sanitizeTvSpeedTelemetry(raw: any, now = Date.now()): TvSpeedTelemetryDoc {
+  const base = buildDefaultTvSpeedTelemetry(now);
+  if (!raw || typeof raw !== 'object') return base;
+  const rawMetrics = raw.cdnMetrics && typeof raw.cdnMetrics === 'object' ? raw.cdnMetrics : {};
+  const cdnMetrics = {} as Record<BenchmarkTvCdnId, TvCdnSpeedMetric>;
+
+  for (const id of BENCHMARK_TV_CDN_IDS) {
+    const m = rawMetrics[id];
+    if (!m || typeof m !== 'object') {
+      cdnMetrics[id] = base.cdnMetrics[id];
+      continue;
+    }
+    const ok = Boolean(m.ok);
+    const streamTtfbMs = Math.max(0, Math.min(30_000, Math.round(Number(m.streamTtfbMs) || 0)));
+    const throughputMbps = Math.max(
+      0,
+      Math.min(1000, Math.round((Number(m.throughputMbps) || 0) * 100) / 100)
+    );
+    const speedScore = ok
+      ? Math.max(1, Math.min(100, Math.round(Number(m.speedScore) || 1)))
+      : 0;
+    const tier: 'fast' | 'good' | 'slow' | 'down' = !ok
+      ? 'down'
+      : speedScore >= 78
+      ? 'fast'
+      : speedScore >= 52
+      ? 'good'
+      : 'slow';
+    cdnMetrics[id] = {
+      id,
+      label: DEFAULT_TV_CDN_LABELS[id],
+      ok,
+      streamTtfbMs,
+      throughputMbps,
+      speedScore,
+      tier,
+      ...(typeof m.cdnHost === 'string' && m.cdnHost ? { cdnHost: m.cdnHost.slice(0, 80) } : {}),
+      ...(typeof m.note === 'string' && m.note ? { note: m.note.slice(0, 120) } : {}),
+      checkedAt: Number(m.checkedAt) > 0 ? Number(m.checkedAt) : now,
+    };
+  }
+
+  const ranking = [...BENCHMARK_TV_CDN_IDS].sort((a, b) => {
+    const ma = cdnMetrics[a];
+    const mb = cdnMetrics[b];
+    if (ma.ok !== mb.ok) return ma.ok ? -1 : 1;
+    if (mb.speedScore !== ma.speedScore) return mb.speedScore - ma.speedScore;
+    return mb.throughputMbps - ma.throughputMbps;
+  });
+
+  const resolvedVmttvUrl =
+    typeof raw.resolvedVmttvUrl === 'string' && isSafePublicHttpUrl(raw.resolvedVmttvUrl)
+      ? raw.resolvedVmttvUrl.trim()
+      : undefined;
+  const healthyPlaylists = Array.isArray(raw.healthyPlaylists)
+    ? raw.healthyPlaylists.filter((x: any) => typeof x === 'string').slice(0, 12)
+    : undefined;
+
+  return {
+    version: 1,
+    measuredBy: raw.measuredBy === 'note8-vn' ? 'note8-vn' : 'default',
+    ...(typeof raw.wanMode === 'string' && raw.wanMode ? { wanMode: raw.wanMode.slice(0, 16) } : {}),
+    updatedAt: Number(raw.updatedAt) > 0 ? Number(raw.updatedAt) : now,
+    ranking,
+    cdnMetrics,
+    ...(resolvedVmttvUrl ? { resolvedVmttvUrl } : {}),
+    ...(healthyPlaylists ? { healthyPlaylists } : {}),
+  };
+}
+
+export async function getTvSpeedTelemetry(
+  env: any,
+  forceRefresh = false
+): Promise<TvSpeedTelemetryDoc> {
+  const now = Date.now();
+  if (!forceRefresh && memoryTvSpeedCache && memoryTvSpeedCache.expiresAt > now) {
+    return memoryTvSpeedCache.doc;
+  }
+  const kv = env?.CARHUB_KV;
+  if (kv && typeof kv.get === 'function') {
+    try {
+      const rawStr = await kv.get(TV_SPEED_KV_KEY);
+      if (rawStr) {
+        const parsed = sanitizeTvSpeedTelemetry(JSON.parse(rawStr), now);
+        if (now - parsed.updatedAt < 2 * 3600 * 1000) {
+          memoryTvSpeedCache = { doc: parsed, expiresAt: now + 45_000 };
+          return parsed;
+        }
+      }
+    } catch {}
+  }
+  const fallback = buildDefaultTvSpeedTelemetry(now);
+  memoryTvSpeedCache = { doc: fallback, expiresAt: now + 30_000 };
+  return fallback;
+}
+
+export function sanitizeMusicSpeedTelemetry(raw: any, now = Date.now()): MusicSpeedTelemetryDoc {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ok: true,
+      relayConnected: true,
+      bestClient: 'IOS_PRODUCER',
+      clientRanking: ['IOS_PRODUCER', 'IOS', 'VISIONOS', 'ANDROID_VR'],
+      resolveLatencyMs: 120,
+      streamTtfbMs: 140,
+      throughputMbps: 10.8,
+      speedScore: 95,
+      updatedAt: now,
+    };
+  }
+  const ok = Boolean(raw.ok);
+  return {
+    ok,
+    relayConnected: Boolean(raw.relayConnected),
+    bestClient: typeof raw.bestClient === 'string' && raw.bestClient ? raw.bestClient.slice(0, 32) : 'IOS_PRODUCER',
+    clientRanking: Array.isArray(raw.clientRanking)
+      ? raw.clientRanking.filter((x: any) => typeof x === 'string').slice(0, 6)
+      : ['IOS_PRODUCER'],
+    resolveLatencyMs: Math.max(0, Math.min(30_000, Math.round(Number(raw.resolveLatencyMs) || 0))),
+    streamTtfbMs: Math.max(0, Math.min(30_000, Math.round(Number(raw.streamTtfbMs) || 0))),
+    throughputMbps: Math.max(0, Math.min(1000, Math.round((Number(raw.throughputMbps) || 0) * 100) / 100)),
+    speedScore: ok ? Math.max(1, Math.min(100, Math.round(Number(raw.speedScore) || 90))) : 0,
+    ...(typeof raw.edgeColo === 'string' && raw.edgeColo ? { edgeColo: raw.edgeColo.slice(0, 16) } : {}),
+    cacheHits: Math.max(0, Math.round(Number(raw.cacheHits) || 0)),
+    cacheMisses: Math.max(0, Math.round(Number(raw.cacheMisses) || 0)),
+    updatedAt: Number(raw.updatedAt) > 0 ? Number(raw.updatedAt) : now,
+  };
+}
+
+export async function getMusicSpeedTelemetry(
+  env: any,
+  forceRefresh = false
+): Promise<MusicSpeedTelemetryDoc> {
+  const now = Date.now();
+  if (!forceRefresh && memoryMusicSpeedCache && memoryMusicSpeedCache.expiresAt > now) {
+    return memoryMusicSpeedCache.doc;
+  }
+  const kv = env?.CARHUB_KV;
+  if (kv && typeof kv.get === 'function') {
+    try {
+      const rawStr = await kv.get(MUSIC_SPEED_KV_KEY);
+      if (rawStr) {
+        const parsed = sanitizeMusicSpeedTelemetry(JSON.parse(rawStr), now);
+        if (now - parsed.updatedAt < 2 * 3600 * 1000) {
+          memoryMusicSpeedCache = { doc: parsed, expiresAt: now + 45_000 };
+          return parsed;
+        }
+      }
+    } catch {}
+  }
+  const fallback = sanitizeMusicSpeedTelemetry(null, now);
+  memoryMusicSpeedCache = { doc: fallback, expiresAt: now + 30_000 };
+  return fallback;
+}
+
+export async function getAllStreamingTelemetry(env: any, forceRefresh = false) {
+  const [movieSpeed, sportSpeed, tvSpeed, musicSpeed] = await Promise.all([
+    getMovieSpeedTelemetry(env, forceRefresh),
+    getSportSpeedTelemetry(env, forceRefresh),
+    getTvSpeedTelemetry(env, forceRefresh),
+    getMusicSpeedTelemetry(env, forceRefresh),
+  ]);
+  return { movieSpeed, sportSpeed, tvSpeed, musicSpeed };
 }
 const MEMORY_CACHE_TTL_MS = 60_000;
 const HEARTBEAT_KV_WRITE_MS = 6 * 3600 * 1000;
@@ -1326,14 +1781,164 @@ export async function selfHealSingleSource(
   }
 }
 
+export async function applyResidentialDomainDiscoveries(
+  env: any,
+  discoveredRaw: any
+): Promise<ScanResult | null> {
+  if (!discoveredRaw || typeof discoveredRaw !== 'object') return null;
+  const prev = await getSourceRegistry(env, true);
+  const nextSources: Record<ManagedSourceId, SourceEntry> = { ...prev.sources };
+  const changed: DomainChangeEvent[] = [];
+  const recovered: ManagedSourceId[] = [];
+  const now = Date.now();
+  let modified = false;
+
+  for (const spec of SOURCE_SPECS) {
+    const d = discoveredRaw[spec.id];
+    if (!d || typeof d !== 'object' || !d.ok) continue;
+    const url = typeof d.url === 'string' && isSafePublicHttpUrl(d.url) ? d.url.trim().replace(/\/+$/, '') : '';
+    if (!url) continue;
+    const webUrl =
+      typeof d.webUrl === 'string' && isSafePublicHttpUrl(d.webUrl)
+        ? d.webUrl.trim().replace(/\/+$/, '')
+        : url;
+    const cur = prev.sources[spec.id];
+    const apiUrl =
+      typeof d.apiUrl === 'string' && isSafePublicHttpUrl(d.apiUrl)
+        ? d.apiUrl.trim().replace(/\/+$/, '')
+        : cur.apiUrl;
+    const altUrls = Array.isArray(d.altUrls)
+      ? d.altUrls.filter((x: any) => typeof x === 'string' && isSafePublicHttpUrl(x)).slice(0, 6)
+      : cur.altUrls || [];
+
+    // Promote residential discovery whenever current Edge entry was unhealthy (e.g. datacenter 403/530)
+    // OR the official domain redirected/migrated to a new verified origin!
+    const urlChanged = url !== cur.url;
+    const apiChanged = apiUrl !== cur.apiUrl;
+    const wasUnhealthy = !cur.healthy;
+    if (urlChanged || apiChanged || wasUnhealthy) {
+      if (urlChanged || apiChanged) {
+        changed.push({
+          id: spec.id,
+          label: spec.label,
+          from: urlChanged ? cur.url : cur.apiUrl,
+          to: urlChanged ? url : apiUrl,
+          at: now,
+        });
+      }
+      if (wasUnhealthy) {
+        recovered.push(spec.id);
+      }
+      nextSources[spec.id] = {
+        ...cur,
+        url,
+        webUrl,
+        apiUrl,
+        healthy: true,
+        status: 200,
+        latencyMs: Math.max(1, Math.min(15_000, Math.round(Number(d.latencyMs) || cur.latencyMs || 250))),
+        checkedAt: now,
+        altUrls: Array.from(new Set([...altUrls, ...(cur.altUrls || [])])).slice(0, 6),
+        consecutiveFailures: 0,
+        lastError: undefined,
+      };
+      modified = true;
+    }
+  }
+
+  if (!modified) return null;
+
+  const allEntries = Object.values(nextSources);
+  const nextDoc: SourceRegistryDoc = {
+    ...prev,
+    updatedAt: now,
+    lastScanAt: now,
+    healthyCount: allEntries.filter((s) => s.healthy).length,
+    totalCount: allEntries.length,
+    recentChanges: [...changed.reverse(), ...(prev.recentChanges || [])].slice(0, 20),
+    sources: nextSources,
+  };
+
+  let kvWritten = false;
+  if (env?.CARHUB_KV && typeof env.CARHUB_KV.put === 'function') {
+    try {
+      await env.CARHUB_KV.put(SOURCE_REGISTRY_KV_KEY, JSON.stringify(nextDoc));
+      kvWritten = true;
+    } catch {}
+  }
+  memRegistry = nextDoc;
+  memFetchedAt = now;
+  return {
+    registry: nextDoc,
+    changed,
+    recovered,
+    degraded: [],
+    kvWritten,
+    subrequestsUsed: 0,
+  };
+}
+
+export async function saveUnifiedTelemetry(env: any, rawPayload: any) {
+  const now = Date.now();
+  const kv = env?.CARHUB_KV;
+  const movieSpeed = await saveMovieSpeedTelemetry(env, rawPayload);
+
+  let sportSpeed: SportSpeedTelemetryDoc | undefined;
+  if (rawPayload?.sportSpeed && typeof rawPayload.sportSpeed === 'object') {
+    sportSpeed = sanitizeSportSpeedTelemetry(
+      { ...rawPayload.sportSpeed, measuredBy: 'note8-vn', updatedAt: now },
+      now
+    );
+    memorySportSpeedCache = { doc: sportSpeed, expiresAt: now + 45_000 };
+    if (kv && typeof kv.put === 'function') {
+      await kv.put(SPORT_SPEED_KV_KEY, JSON.stringify(sportSpeed));
+    }
+  }
+
+  let tvSpeed: TvSpeedTelemetryDoc | undefined;
+  if (rawPayload?.tvSpeed && typeof rawPayload.tvSpeed === 'object') {
+    tvSpeed = sanitizeTvSpeedTelemetry(
+      { ...rawPayload.tvSpeed, measuredBy: 'note8-vn', updatedAt: now },
+      now
+    );
+    memoryTvSpeedCache = { doc: tvSpeed, expiresAt: now + 45_000 };
+    if (kv && typeof kv.put === 'function') {
+      await kv.put(TV_SPEED_KV_KEY, JSON.stringify(tvSpeed));
+    }
+  }
+
+  let musicSpeed: MusicSpeedTelemetryDoc | undefined;
+  if (rawPayload?.musicSpeed && typeof rawPayload.musicSpeed === 'object') {
+    musicSpeed = sanitizeMusicSpeedTelemetry({ ...rawPayload.musicSpeed, updatedAt: now }, now);
+    memoryMusicSpeedCache = { doc: musicSpeed, expiresAt: now + 45_000 };
+    if (kv && typeof kv.put === 'function') {
+      await kv.put(MUSIC_SPEED_KV_KEY, JSON.stringify(musicSpeed));
+    }
+  }
+
+  let domainHeal: ScanResult | null = null;
+  if (rawPayload?.discoveredDomains && typeof rawPayload.discoveredDomains === 'object') {
+    domainHeal = await applyResidentialDomainDiscoveries(env, rawPayload.discoveredDomains);
+  }
+
+  return { movieSpeed, sportSpeed, tvSpeed, musicSpeed, domainHeal };
+}
+
 export function getPublicRegistryView(
   doc: SourceRegistryDoc,
-  movieSpeed?: MovieSpeedTelemetryDoc
+  movieSpeed?: MovieSpeedTelemetryDoc,
+  extraTelemetry?: {
+    sportSpeed?: SportSpeedTelemetryDoc;
+    tvSpeed?: TvSpeedTelemetryDoc;
+    musicSpeed?: MusicSpeedTelemetryDoc;
+  }
 ) {
   const cleanSources: Record<string, any> = {};
   for (const spec of SOURCE_SPECS) {
     const s = doc.sources[spec.id];
-    const sp = movieSpeed?.metrics?.[spec.id as BenchmarkMovieSourceId];
+    const sp =
+      movieSpeed?.metrics?.[spec.id as BenchmarkMovieSourceId] ||
+      extraTelemetry?.sportSpeed?.metrics?.[spec.id as BenchmarkSportSourceId];
     cleanSources[spec.id] = {
       id: s.id,
       kind: s.kind,
@@ -1365,6 +1970,9 @@ export function getPublicRegistryView(
     recentChanges: doc.recentChanges || [],
     sources: cleanSources,
     ...(movieSpeed ? { movieSpeed } : {}),
+    ...(extraTelemetry?.sportSpeed ? { sportSpeed: extraTelemetry.sportSpeed } : {}),
+    ...(extraTelemetry?.tvSpeed ? { tvSpeed: extraTelemetry.tvSpeed } : {}),
+    ...(extraTelemetry?.musicSpeed ? { musicSpeed: extraTelemetry.musicSpeed } : {}),
   };
 }
 

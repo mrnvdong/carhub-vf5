@@ -200,6 +200,27 @@ export interface FootballMatch {
   streams?: FootballStreamOption[];
 }
 
+export interface FootballSportSpeedMetric {
+  id: FootballSourceId;
+  label: string;
+  ok: boolean;
+  apiLatencyMs: number;
+  streamTtfbMs: number;
+  throughputMbps: number;
+  speedScore: number;
+  tier: 'fast' | 'good' | 'slow' | 'down';
+  checkedAt?: number;
+}
+
+export interface FootballSportSpeedDoc {
+  version: number;
+  measuredBy: 'note8-vn' | 'default';
+  wanMode?: string;
+  updatedAt: number;
+  ranking: FootballSourceId[];
+  metrics: Record<string, FootballSportSpeedMetric>;
+}
+
 export interface FootballMatchesResponse {
   success: boolean;
   source: 'all' | FootballSourceId;
@@ -207,6 +228,7 @@ export interface FootballMatchesResponse {
   total: number;
   liveCount: number;
   sourceStats: Record<string, { ok: boolean; count: number; live: number; error?: string }>;
+  sportSpeed?: FootballSportSpeedDoc;
   matches: FootballMatch[];
   error?: string;
 }

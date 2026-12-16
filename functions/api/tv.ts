@@ -25,8 +25,11 @@ import {
   readTextLimited,
   safeFetchExternal,
 } from '../_lib/security';
+import { getTvSpeedTelemetry } from '../_lib/sourceScanner';
 
 const DEFAULT_PLAYLIST_URL = 'https://tinyurl.com/vmt47';
+const FALLBACK_VMTTV_GITHUB_URL =
+  'https://raw.githubusercontent.com/vuminhthanh12/vuminhthanh12/refs/heads/main/vmttv';
 
 const DEFAULT_UA =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
@@ -432,9 +435,12 @@ export async function onRequestGet(context: any) {
     }
 
     const hideAdult = shouldHideAdult(reqUrl);
+    const tvSpeed = await getTvSpeedTelemetry(context.env);
+    const rankSig =
+      tvSpeed.measuredBy === 'note8-vn' ? tvSpeed.ranking.slice(0, 4).join('-') : 'def';
     const cache = (caches as any).default;
     const cacheKey = new Request(
-      `https://carhub-tv-playlist.internal/v6?u=${encodeURIComponent(sourceParam)}&safe=${hideAdult ? 1 : 0}`
+      `https://carhub-tv-playlist.internal/v7?u=${encodeURIComponent(sourceParam)}&safe=${hideAdult ? 1 : 0}&r=${rankSig}`
     );
     if (cache) {
       try {
@@ -465,10 +471,27 @@ export async function onRequestGet(context: any) {
         activeSources.push('official-vn-seeds', 'global-fast-sports');
         rawCount += VERIFIED_SEEDS.length + FREE_GLOBAL_SPORTS_CHANNELS.length;
 
-        const [primaryFetch, ...suppFetches] = await Promise.all([
+        const [initialPrimaryFetch, ...suppFetches] = await Promise.all([
           fetchM3uTextSafe(sourceParam, 8500),
           ...SUPPLEMENTAL_PLAYLIST_SOURCES.map((src) => fetchM3uTextSafe(src.url, 6000)),
         ]);
+
+        let primaryFetch = initialPrimaryFetch;
+        if (!primaryFetch.ok) {
+          const healCandidates = [
+            tvSpeed.resolvedVmttvUrl,
+            FALLBACK_VMTTV_GITHUB_URL,
+          ].filter(
+            (u): u is string => Boolean(u && u !== sourceParam && isSafeExternalUrl(u))
+          );
+          for (const candidateUrl of healCandidates) {
+            const healed = await fetchM3uTextSafe(candidateUrl, 7000);
+            if (healed.ok) {
+              primaryFetch = healed;
+              break;
+            }
+          }
+        }
 
         let primaryChannels: ReturnType<typeof parseRichM3uPlaylist>['channels'] = [];
         if (primaryFetch.ok) {
@@ -498,6 +521,7 @@ export async function onRequestGet(context: any) {
           primaryChannels,
           supplementalLists,
           includeSeeds: true,
+          tvSpeed,
         });
       } else {
         const customFetch = await fetchM3uTextSafe(sourceParam, 9000);
@@ -518,6 +542,7 @@ export async function onRequestGet(context: any) {
         mergedResult = mergeLiveTvSources({
           primaryChannels: parsedCustom.channels,
           includeSeeds: false,
+          tvSpeed,
         });
       }
 
@@ -555,6 +580,11 @@ export async function onRequestGet(context: any) {
         totalDrmCount: drmCount,
         totalMirrors,
         activeSources,
+        tvSpeed: {
+          measuredBy: tvSpeed.measuredBy,
+          updatedAt: tvSpeed.updatedAt,
+          ranking: tvSpeed.ranking,
+        },
         groups,
         channels,
       };

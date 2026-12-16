@@ -23,6 +23,7 @@ import {
   FootballExternalCommand,
   FootballMatch,
   FootballSourceId,
+  FootballSportSpeedDoc,
   FootballStreamOption,
 } from '../types';
 import {
@@ -109,6 +110,7 @@ export const FootballView: React.FC<FootballViewProps> = ({
   const [sourceStats, setSourceStats] = useState<
     Record<string, { ok: boolean; count: number; live: number; error?: string }>
   >({});
+  const [sportSpeed, setSportSpeed] = useState<FootballSportSpeedDoc | null>(null);
   const [isLoadingList, setIsLoadingList] = useState<boolean>(true);
   const [listError, setListError] = useState<string | null>(null);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number>(0);
@@ -232,6 +234,7 @@ export const FootballView: React.FC<FootballViewProps> = ({
 
       setMatches(data.matches);
       setSourceStats(data.sourceStats || {});
+      if (data.sportSpeed) setSportSpeed(data.sportSpeed);
       setLastUpdatedAt(data.updatedAt || Date.now());
 
       // Cập nhật tỷ số & phút mới nhất cho trận đang xem (không làm gián đoạn luồng video!)
@@ -391,6 +394,16 @@ export const FootballView: React.FC<FootballViewProps> = ({
       videoRef.current.muted = isMuted;
     }
   }, [isMuted]);
+
+  // Watchdog tự động đổi Proxy / luồng BLV kế tiếp nếu kẹt nạp sóng liên tục quá 7.5 giây
+  useEffect(() => {
+    if (!activeStream || !isBuffering || isResolvingStreams || playError) return;
+    const timer = window.setTimeout(() => {
+      const effProxy = useProxy || activeStream.needsProxy;
+      tryAutoFailover(activeStream, effProxy);
+    }, 7500);
+    return () => window.clearTimeout(timer);
+  }, [activeStream, isBuffering, isResolvingStreams, playError, useProxy, tryAutoFailover]);
 
   // Attach HLS stream to <video>
   useEffect(() => {
@@ -573,6 +586,31 @@ export const FootballView: React.FC<FootballViewProps> = ({
     }
   }, [lastUpdatedAt]);
 
+  const orderedSources = useMemo(() => {
+    if (!sportSpeed || sportSpeed.measuredBy !== 'note8-vn' || !Array.isArray(sportSpeed.ranking)) {
+      return FOOTBALL_SOURCES;
+    }
+    const rankMap = new Map<string, number>();
+    sportSpeed.ranking.forEach((id, idx) => rankMap.set(id, idx));
+    const allItem = FOOTBALL_SOURCES.find((s) => s.id === 'all');
+    const fastItem = FOOTBALL_SOURCES.find((s) => s.id === 'fast');
+    const blvItems = FOOTBALL_SOURCES.filter((s) => s.id !== 'all' && s.id !== 'fast').sort(
+      (a, b) => (rankMap.get(a.id) ?? 99) - (rankMap.get(b.id) ?? 99)
+    );
+    return [
+      ...(allItem ? [allItem] : []),
+      ...blvItems,
+      ...(fastItem ? [fastItem] : []),
+    ];
+  }, [sportSpeed]);
+
+  const activeSourceSpeedText = useMemo(() => {
+    if (!activeMatch || sportSpeed?.measuredBy !== 'note8-vn') return '';
+    const m = sportSpeed.metrics?.[activeMatch.source];
+    if (!m || !m.ok || !(m.throughputMbps >= 0.5)) return '';
+    return ` • ${m.throughputMbps.toFixed(1)} Mbps`;
+  }, [activeMatch, sportSpeed]);
+
   return (
     <div className="flex-1 min-h-0 h-full w-full max-w-[1960px] mx-auto flex flex-col car:flex-row gap-2.5 short:gap-2 overflow-y-auto car:overflow-hidden no-scrollbar">
       {/* =====================================================================
@@ -612,8 +650,8 @@ export const FootballView: React.FC<FootballViewProps> = ({
               </h3>
               <p className={`text-[0.68rem] font-semibold truncate hidden sm:block short:hidden ${theme.textSub}`}>
                 {activeMatch
-                  ? `${activeMatch.league} • ${activeMatch.sourceLabel}`
-                  : '5 nguồn BLV Tiếng Việt'}
+                  ? `${activeMatch.league} • ${activeMatch.sourceLabel}${activeSourceSpeedText}`
+                  : '5 nguồn BLV Tiếng Việt & FAST 24/7'}
               </p>
             </div>
           </div>
@@ -1176,15 +1214,24 @@ export const FootballView: React.FC<FootballViewProps> = ({
             </button>
           </div>
 
-          {/* Thanh 2: Bộ chọn nguồn 5 nhà đài (1 hàng cuộn ngang siêu gọn) */}
+          {/* Thanh 2: Bộ chọn nguồn nhà đài tự sắp xếp theo tốc độ Note 8 VN */}
           <div className="flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0">
-            {FOOTBALL_SOURCES.map((src) => {
+            {orderedSources.map((src) => {
               const active = selectedSource === src.id;
               const stat = src.id !== 'all' ? sourceStats[src.id] : null;
+              const sp =
+                src.id !== 'all' && sportSpeed?.measuredBy === 'note8-vn'
+                  ? sportSpeed.metrics?.[src.id]
+                  : undefined;
+              const tip =
+                sp && sp.ok && sp.throughputMbps >= 0.5
+                  ? `${src.label} • ${sp.throughputMbps.toFixed(1)} Mbps`
+                  : src.label;
               return (
                 <button
                   key={src.id}
                   type="button"
+                  title={tip}
                   onClick={() => setSelectedSource(src.id)}
                   className={`h-7 px-2.5 rounded-full text-[0.72rem] font-extrabold whitespace-nowrap border active:scale-95 transition shrink-0 ${
                     active

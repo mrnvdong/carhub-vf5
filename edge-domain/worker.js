@@ -1,11 +1,11 @@
 import { buildTrustedJsonHeaders, isTrustedAppRequest } from '../functions/_lib/security.ts';
 import {
-  getMovieSpeedTelemetry,
+  getAllStreamingTelemetry,
   getPublicRegistryView,
   getSourceRegistry,
   hasValidScannerKey,
   runDomainScan,
-  saveMovieSpeedTelemetry,
+  saveUnifiedTelemetry,
 } from '../functions/_lib/sourceScanner.ts';
 
 const UPSTREAM = 'https://carhub-vf5.pages.dev';
@@ -98,14 +98,30 @@ async function handleSourcesEndpoint(request, incomingUrl, env, ctx) {
         headers: jsonHeaders,
       });
     }
-    const saved = await saveMovieSpeedTelemetry(env, payload);
+    const saved = await saveUnifiedTelemetry(env, payload);
     if (caches?.default) {
       ctx.waitUntil(caches.default.delete(new Request(SOURCES_CACHE_KEY)).catch(() => {}));
     }
-    return new Response(JSON.stringify({ ok: true, movieSpeed: saved }), {
-      status: 200,
-      headers: { ...jsonHeaders, 'Cache-Control': 'no-store' },
-    });
+    if (
+      saved.domainHeal &&
+      (saved.domainHeal.changed.length > 0 || saved.domainHeal.recovered.length > 0)
+    ) {
+      ctx.waitUntil(notifyTelegramScanDiff(env, saved.domainHeal, 'Note 8 Fiber Auto-Heal'));
+    }
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        movieSpeed: saved.movieSpeed,
+        sportSpeed: saved.sportSpeed,
+        tvSpeed: saved.tvSpeed,
+        musicSpeed: saved.musicSpeed,
+        domainHealed: Boolean(saved.domainHeal),
+      }),
+      {
+        status: 200,
+        headers: { ...jsonHeaders, 'Cache-Control': 'no-store' },
+      }
+    );
   }
 
   const isScan =
@@ -175,11 +191,11 @@ async function handleSourcesEndpoint(request, incomingUrl, env, ctx) {
     } catch {}
   }
 
-  const [reg, movieSpeed] = await Promise.all([
+  const [reg, telem] = await Promise.all([
     getSourceRegistry(env, bypass),
-    getMovieSpeedTelemetry(env, bypass),
+    getAllStreamingTelemetry(env, bypass),
   ]);
-  const serialized = JSON.stringify(getPublicRegistryView(reg, movieSpeed));
+  const serialized = JSON.stringify(getPublicRegistryView(reg, telem.movieSpeed, telem));
   if (cache) {
     ctx.waitUntil(
       cache

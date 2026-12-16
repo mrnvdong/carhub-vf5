@@ -1,12 +1,12 @@
 // Cloudflare Pages Function fallback for /api/sources (when hit via pages.dev directly)
 import { buildTrustedJsonHeaders, isTrustedAppRequest } from '../_lib/security';
 import {
-  getMovieSpeedTelemetry,
+  getAllStreamingTelemetry,
   getPublicRegistryView,
   getSourceRegistry,
   hasValidScannerKey,
   runDomainScan,
-  saveMovieSpeedTelemetry,
+  saveUnifiedTelemetry,
   type ManagedSourceId,
 } from '../_lib/sourceScanner';
 
@@ -42,11 +42,21 @@ export const onRequest: PagesFunction = async (context) => {
         headers: JSON_HEADERS,
       });
     }
-    const saved = await saveMovieSpeedTelemetry(env, payload);
-    return new Response(JSON.stringify({ ok: true, movieSpeed: saved }), {
-      status: 200,
-      headers: { ...JSON_HEADERS, 'Cache-Control': 'no-store' },
-    });
+    const saved = await saveUnifiedTelemetry(env, payload);
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        movieSpeed: saved.movieSpeed,
+        sportSpeed: saved.sportSpeed,
+        tvSpeed: saved.tvSpeed,
+        musicSpeed: saved.musicSpeed,
+        domainHealed: Boolean(saved.domainHeal),
+      }),
+      {
+        status: 200,
+        headers: { ...JSON_HEADERS, 'Cache-Control': 'no-store' },
+      }
+    );
   }
 
   if (request.method === 'POST' || action === 'scan') {
@@ -76,11 +86,11 @@ export const onRequest: PagesFunction = async (context) => {
     );
   }
 
-  const [reg, movieSpeed] = await Promise.all([
+  const [reg, telem] = await Promise.all([
     getSourceRegistry(env),
-    getMovieSpeedTelemetry(env),
+    getAllStreamingTelemetry(env),
   ]);
-  return new Response(JSON.stringify(getPublicRegistryView(reg, movieSpeed)), {
+  return new Response(JSON.stringify(getPublicRegistryView(reg, telem.movieSpeed, telem)), {
     status: 200,
     headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=60, s-maxage=60' },
   });

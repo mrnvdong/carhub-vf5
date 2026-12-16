@@ -20,8 +20,11 @@ import {
 import {
   buildSourceEntriesForFallback,
   getSourceRegistry,
+  getSportSpeedTelemetry,
   withSourceSelfHeal,
+  type BenchmarkSportSourceId,
   type SourceEntry,
+  type SportSpeedTelemetryDoc,
 } from '../_lib/sourceScanner';
 
 export type FootballSourceId = 'cola' | 'xoiche' | 'gavang' | 'xoilac' | 'sutbong' | 'fast';
@@ -1441,15 +1444,39 @@ async function resolveSutBongStreams(
 // =========================================================================
 // SORT & HANDLER
 // =========================================================================
-function sortMatches(list: FootballMatch[]): FootballMatch[] {
+function sortMatches(
+  list: FootballMatch[],
+  sportSpeed?: SportSpeedTelemetryDoc
+): FootballMatch[] {
+  const useNote8Speed = sportSpeed?.measuredBy === 'note8-vn';
+  const scoreOf = (source: FootballSourceId): number =>
+    useNote8Speed ? sportSpeed?.metrics?.[source as BenchmarkSportSourceId]?.speedScore ?? 75 : 75;
+  const okOf = (source: FootballSourceId): boolean =>
+    useNote8Speed ? sportSpeed?.metrics?.[source as BenchmarkSportSourceId]?.ok !== false : true;
+
   return [...list].sort((a, b) => {
     if (a.isLive !== b.isLive) return a.isLive ? -1 : 1;
-    // Khi cùng đang đấu: ưu tiên trận có stream sẵn (Cola / Xôi Chè) & nhiều BLV
+    if (a.isLive && useNote8Speed) {
+      const aOk = okOf(a.source);
+      const bOk = okOf(b.source);
+      if (aOk !== bOk) return aOk ? -1 : 1;
+    }
+    // Khi cùng đang đấu: ưu tiên trận hot & nguồn có tốc độ CDN cao nhất từ Note 8 VN
     const aReady = a.streams && a.streams.length > 0 ? 1 : 0;
     const bReady = b.streams && b.streams.length > 0 ? 1 : 0;
-    if (a.isLive && aReady !== bReady) return bReady - aReady;
     if (a.isHot !== b.isHot) return a.isHot ? -1 : 1;
+    if (a.isLive && useNote8Speed) {
+      const sa = scoreOf(a.source);
+      const sb = scoreOf(b.source);
+      if (Math.abs(sb - sa) >= 6) return sb - sa;
+    }
+    if (a.isLive && aReady !== bReady) return bReady - aReady;
     if (a.streamCount !== b.streamCount) return b.streamCount - a.streamCount;
+    if (useNote8Speed) {
+      const sa = scoreOf(a.source);
+      const sb = scoreOf(b.source);
+      if (sa !== sb) return sb - sa;
+    }
     const ta = a.kickoffTs > 0 ? a.kickoffTs : Number.MAX_SAFE_INTEGER;
     const tb = b.kickoffTs > 0 ? b.kickoffTs : Number.MAX_SAFE_INTEGER;
     return ta - tb;
@@ -1485,8 +1512,13 @@ export async function onRequestGet(context: any) {
       : 'all';
     const forceRefresh = reqUrl.searchParams.get('refresh') === '1';
 
+    const sportSpeed = await getSportSpeedTelemetry(env);
+    const rankSig =
+      sportSpeed.measuredBy === 'note8-vn' ? sportSpeed.ranking.slice(0, 4).join('-') : 'def';
     const cache = (caches as any).default;
-    const cacheKey = new Request(`https://carhub-football.internal/v4/matches?source=${source}`);
+    const cacheKey = new Request(
+      `https://carhub-football.internal/v5/matches?source=${source}&r=${rankSig}`
+    );
 
     if (cache && !forceRefresh) {
       try {
@@ -1546,7 +1578,7 @@ export async function onRequestGet(context: any) {
       }
     });
 
-    const sortedBlv = sortMatches(allMatches);
+    const sortedBlv = sortMatches(allMatches, sportSpeed);
     const fastChannels =
       source === 'all' || source === 'fast'
         ? (buildGlobalFastFootballMatches(buildProxyUrl) as FootballMatch[])
@@ -1570,6 +1602,7 @@ export async function onRequestGet(context: any) {
       total: sorted.length,
       liveCount: kickoffLiveCount,
       sourceStats,
+      sportSpeed,
       matches: sorted,
     };
 

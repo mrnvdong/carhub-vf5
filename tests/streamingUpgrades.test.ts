@@ -18,7 +18,12 @@ import {
   rankCandidatesForTier,
 } from '../functions/_lib/showboxSources.ts';
 import { sortServersByNote8Speed } from '../functions/_lib/movieSources.ts';
-import { sanitizeMovieSpeedTelemetry } from '../functions/_lib/sourceScanner.ts';
+import {
+  applyResidentialDomainDiscoveries,
+  sanitizeMovieSpeedTelemetry,
+  sanitizeSportSpeedTelemetry,
+  sanitizeTvSpeedTelemetry,
+} from '../functions/_lib/sourceScanner.ts';
 import {
   buildGlobalFastFootballMatches,
   buildGlobalFastTvChannels,
@@ -416,4 +421,111 @@ test('LiveTvAggregator merges 48 official VN seeds + vmttv + 5 supplemental list
   assert.ok(vov);
   assert.equal(vov.isRadio, true);
   assert.ok(vov.url.endsWith('/playlist.m3u8'));
+});
+
+test('Unified Note 8 Sport & Live TV speed telemetry + Residential Domain Healer dynamically rerank mirrors and heal domains', async () => {
+  const nowMs = Date.UTC(2026, 11, 16, 5, 30, 0);
+
+  // 1. Sport speed telemetry ranks fastest live sport provider #1 and demotes offline sources
+  const sportSpeed = sanitizeSportSpeedTelemetry(
+    {
+      measuredBy: 'note8-vn',
+      wanMode: 'wifi',
+      metrics: {
+        cola: { ok: false, apiLatencyMs: 4200, streamTtfbMs: 0, throughputMbps: 0, speedScore: 0 },
+        gavang: { ok: true, apiLatencyMs: 210, streamTtfbMs: 170, throughputMbps: 14.6, speedScore: 96, liveMatches: 4 },
+        sutbong: { ok: true, apiLatencyMs: 260, streamTtfbMs: 220, throughputMbps: 11.2, speedScore: 91, liveMatches: 3 },
+        xoiche: { ok: true, apiLatencyMs: 310, streamTtfbMs: 340, throughputMbps: 6.4, speedScore: 78, liveMatches: 2 },
+        xoilac: { ok: true, apiLatencyMs: 520, streamTtfbMs: 690, throughputMbps: 2.8, speedScore: 54, liveMatches: 2 },
+        fast: { ok: true, apiLatencyMs: 120, streamTtfbMs: 150, throughputMbps: 18.4, speedScore: 95, liveMatches: 28 },
+      },
+    },
+    nowMs
+  );
+  assert.equal(sportSpeed.measuredBy, 'note8-vn');
+  assert.equal(sportSpeed.ranking[0], 'gavang');
+  assert.equal(sportSpeed.ranking[sportSpeed.ranking.length - 1], 'cola');
+  assert.equal(sportSpeed.metrics.cola.tier, 'down');
+
+  // 2. TV speed telemetry demotes an offline Tier-1 CDN (vtvdigital) so healthy freem3u/dethich becomes Mirror #1,
+  // while still keeping ClearKey MPD behind clear HLS for Apple CarPlay compatibility!
+  const tvSpeed = sanitizeTvSpeedTelemetry(
+    {
+      measuredBy: 'note8-vn',
+      wanMode: 'wifi',
+      resolvedVmttvUrl: 'https://raw.githubusercontent.com/vuminhthanh12/vuminhthanh12/refs/heads/main/vmttv',
+      healthyPlaylists: ['vmttv', 'iptv-org', 'adeel-vn'],
+      cdnMetrics: {
+        vtvdigital: { ok: false, streamTtfbMs: 5000, throughputMbps: 0, speedScore: 0 },
+        freem3u: { ok: true, streamTtfbMs: 160, throughputMbps: 16.5, speedScore: 97 },
+        dethich: { ok: true, streamTtfbMs: 210, throughputMbps: 12.1, speedScore: 92 },
+        hanoiiptv: { ok: true, streamTtfbMs: 380, throughputMbps: 6.2, speedScore: 76 },
+      },
+    },
+    nowMs
+  );
+  assert.equal(tvSpeed.resolvedVmttvUrl, 'https://raw.githubusercontent.com/vuminhthanh12/vuminhthanh12/refs/heads/main/vmttv');
+  assert.equal(tvSpeed.ranking[0], 'freem3u');
+
+  const vmttvSample = [
+    '#EXTM3U',
+    '#EXTINF:-1 tvg-id="vtv1" group-title="VTV",VTV1 (MPD)',
+    '#KODIPROP:inputstream.adaptive.manifest_type=mpd',
+    '#KODIPROP:inputstream.adaptive.license_type=clearkey',
+    '#KODIPROP:inputstream.adaptive.license_key=11111111111111111111111111111111:22222222222222222222222222222222',
+    'https://vmttv.dpdns.org/vtv1/manifest.mpd',
+  ].join('\n');
+  const parsedPrimary = parseRichM3uPlaylist(vmttvSample, 'vmttv', true);
+  const mergedWithSpeed = mergeLiveTvSources({
+    primaryChannels: parsedPrimary.channels,
+    includeSeeds: true,
+    tvSpeed,
+  });
+
+  const vtv1 = mergedWithSpeed.channels.find((c) => c.id === 'vtv1');
+  assert.ok(vtv1);
+  assert.ok(vtv1.url.includes('freem3u.xyz'), `Expected freem3u #1 when vtvdigital is down, got ${vtv1.url}`);
+  assert.equal(vtv1.isDrm, false);
+  const mpdIdx = vtv1.mirrors.findIndex((m) => m.manifestType === 'mpd');
+  const vtvDigitalIdx = vtv1.mirrors.findIndex((m) => m.url.includes('vtvdigital.vn'));
+  assert.ok(vtvDigitalIdx > 0 && vtvDigitalIdx < mpdIdx);
+
+  // 3. Residential domain discovery heals rotated movie & sport domains directly into CARHUB_KV
+  const kvMap = new Map<string, string>();
+  const mockEnv = {
+    CARHUB_KV: {
+      get: async (k: string) => kvMap.get(k) ?? null,
+      put: async (k: string, v: string) => {
+        kvMap.set(k, v);
+      },
+    },
+  };
+
+  const healRes = await applyResidentialDomainDiscoveries(mockEnv, {
+    gavang: {
+      ok: true,
+      url: 'https://gavang99.tv/',
+      webUrl: 'https://gavang99.tv',
+      latencyMs: 185,
+    },
+    cobephim: {
+      ok: true,
+      url: 'https://cobephim.vip/',
+      webUrl: 'https://cobephim.vip',
+      apiUrl: 'https://api2.darkbytes.xyz/api/v1',
+      latencyMs: 240,
+    },
+    // Unsafe / SSRF domain must be ignored even if ok=true
+    xoilac: {
+      ok: true,
+      url: 'http://127.0.0.1:8080/',
+    },
+  });
+
+  assert.ok(healRes);
+  assert.equal(healRes.kvWritten, true);
+  assert.equal(healRes.changed.length, 2);
+  assert.equal(healRes.registry.sources.gavang.webUrl, 'https://gavang99.tv');
+  assert.equal(healRes.registry.sources.cobephim.apiUrl, 'https://api2.darkbytes.xyz/api/v1');
+  assert.notEqual(healRes.registry.sources.xoilac.url, 'http://127.0.0.1:8080/');
 });

@@ -9,6 +9,63 @@ export const HOMESERVER_RELAY_ORIGIN = 'https://music.nguyendong.cv';
 
 const prewarmedTracks = new Map<string, number>();
 
+export interface MusicRelayHealthSnapshot {
+  ok: boolean;
+  bestClient: string;
+  clientRanking: string[];
+  avgResolveMs: number;
+  avgStreamTtfbMs: number;
+  checkedAt: number;
+}
+
+let cachedRelayHealth: MusicRelayHealthSnapshot | null = null;
+let relayHealthPromise: Promise<MusicRelayHealthSnapshot> | null = null;
+
+export async function getMusicRelayHealth(force = false): Promise<MusicRelayHealthSnapshot> {
+  const now = Date.now();
+  if (!force && cachedRelayHealth && now - cachedRelayHealth.checkedAt < 180_000) {
+    return cachedRelayHealth;
+  }
+  if (!force && relayHealthPromise) return relayHealthPromise;
+
+  relayHealthPromise = (async () => {
+    try {
+      const res = await fetch(`${HOMESERVER_RELAY_ORIGIN}/api/health`, {
+        method: 'GET',
+        mode: 'cors',
+        credentials: 'omit',
+      });
+      if (res.ok) {
+        const data: any = await res.json();
+        const snap: MusicRelayHealthSnapshot = {
+          ok: Boolean(data?.ok),
+          bestClient: typeof data?.bestClient === 'string' ? data.bestClient : 'IOS_PRODUCER',
+          clientRanking: Array.isArray(data?.clientRanking) ? data.clientRanking : ['IOS_PRODUCER'],
+          avgResolveMs: Number(data?.avgResolveMs) || 0,
+          avgStreamTtfbMs: Number(data?.avgStreamTtfbMs) || 0,
+          checkedAt: Date.now(),
+        };
+        cachedRelayHealth = snap;
+        return snap;
+      }
+    } catch {}
+    const fallback: MusicRelayHealthSnapshot = {
+      ok: cachedRelayHealth?.ok ?? true,
+      bestClient: cachedRelayHealth?.bestClient || 'IOS_PRODUCER',
+      clientRanking: cachedRelayHealth?.clientRanking || ['IOS_PRODUCER'],
+      avgResolveMs: cachedRelayHealth?.avgResolveMs || 0,
+      avgStreamTtfbMs: cachedRelayHealth?.avgStreamTtfbMs || 0,
+      checkedAt: Date.now(),
+    };
+    cachedRelayHealth = fallback;
+    return fallback;
+  })().finally(() => {
+    relayHealthPromise = null;
+  });
+
+  return relayHealthPromise;
+}
+
 export function getYoutubeAudioStreamUrl(videoId: string, fmt: 'aac' | 'opus' = 'aac', retryNonce = 0): string {
   const base = `${HOMESERVER_RELAY_ORIGIN}/api/stream/${encodeURIComponent(videoId)}?fmt=${fmt}`;
   return retryNonce > 0 ? `${base}&_r=${retryNonce}` : base;

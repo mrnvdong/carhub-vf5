@@ -17,6 +17,7 @@ import {
   GLOBAL_FAST_SPORTS_GROUP,
 } from './freeGlobalSports.ts';
 import { isSafePublicHttpUrl } from './security.ts';
+import type { BenchmarkTvCdnId, TvSpeedTelemetryDoc } from './sourceScanner.ts';
 
 export const GROUP_VTV = 'VTV';
 export const GROUP_HTV = 'HTV & HTVC';
@@ -93,6 +94,7 @@ export interface AggregatedStreamMirror {
   clearKey?: string;
   priority: number;
   _ckSpec?: ClearKeySpec;
+  _sourceId?: string;
 }
 
 export interface AggregatedTvChannel {
@@ -774,6 +776,69 @@ export function computeMirrorPriority(
   return 44;
 }
 
+export function identifyTvCdnId(url: string, sourceId?: string): BenchmarkTvCdnId | null {
+  const u = url.toLowerCase();
+  if (u.includes('vtvdigital.vn')) return 'vtvdigital';
+  if (
+    sourceId === 'fast-primary' ||
+    sourceId === 'fast-mirror' ||
+    u.includes('amagi.tv') ||
+    u.includes('redbull.tv') ||
+    u.includes('dazn') ||
+    u.includes('wurl.tv')
+  ) {
+    return 'fast';
+  }
+  if (u.includes('dethich.pw')) return 'dethich';
+  if (u.includes('freem3u.xyz')) return 'freem3u';
+  if (
+    u.includes('vnns.net') ||
+    u.includes('sctvonline.vn') ||
+    u.includes('vtvcab.vn') ||
+    u.includes('thvli.vn')
+  ) {
+    return 'vnns';
+  }
+  if (u.includes('vietanhtv.top') || u.includes('vieon.vn')) return 'vietanhtv';
+  if (u.includes('hanoiiptv.short.gy')) return 'hanoiiptv';
+  if (u.includes('125hvt.ddns.net')) return 'hvt125';
+  if (u.includes('vmttv.dpdns.org')) return 'vmttv';
+  return null;
+}
+
+export function computeDynamicMirrorPriority(
+  url: string,
+  hasClearKeyOrMpd: boolean,
+  sourceId: string,
+  tvSpeed?: TvSpeedTelemetryDoc
+): number {
+  const base = computeMirrorPriority(url, hasClearKeyOrMpd, sourceId);
+  if (!tvSpeed || tvSpeed.measuredBy !== 'note8-vn') return base;
+
+  const cdnId = identifyTvCdnId(url, sourceId);
+  if (!cdnId) return base;
+  const metric = tvSpeed.cdnMetrics?.[cdnId];
+  if (!metric) return base;
+
+  // Keep ClearKey DASH (.mpd) strictly >= 60 so iOS Safari / Apple CarPlay always prefers clear HLS (< 58)
+  if (hasClearKeyOrMpd) {
+    return metric.ok ? base : Math.max(base, 92);
+  }
+
+  if (cdnId === 'vmttv') {
+    return metric.ok ? base : 94;
+  }
+
+  // Demote offline/stalled clear HLS CDNs below all healthy clear HLS mirrors while staying < 60
+  if (!metric.ok) {
+    return Math.max(base, 56);
+  }
+
+  const dynamicRank =
+    8 + Math.round((100 - metric.speedScore) * 0.36) + Math.round(base * 0.15);
+  return Math.min(52, Math.max(8, dynamicRank));
+}
+
 function parseAttributes(segment: string): Record<string, string> {
   const map: Record<string, string> = {};
   ATTR_REGEX.lastIndex = 0;
@@ -1122,6 +1187,7 @@ export function parseRichM3uPlaylist(
             clearKey,
             priority: computeMirrorPriority(streamUrl, isDrm, sourceId),
             _ckSpec: ckSpec,
+            _sourceId: sourceId,
           };
 
           channels.push({
@@ -1162,14 +1228,15 @@ export function parseRichM3uPlaylist(
   return { epgUrl, channels };
 }
 
-export function buildSeedTvChannels(): AggregatedTvChannel[] {
+export function buildSeedTvChannels(tvSpeed?: TvSpeedTelemetryDoc): AggregatedTvChannel[] {
   const vnSeeds: AggregatedTvChannel[] = VERIFIED_SEEDS.map((spec) => {
     const fullMirrors: AggregatedStreamMirror[] = spec.urls.map((u) => ({
       url: u,
       label: mirrorSourceLabel('seed', u),
       isDrm: false,
       manifestType: 'hls' as const,
-      priority: computeMirrorPriority(u, false, 'seed'),
+      priority: computeDynamicMirrorPriority(u, false, 'seed', tvSpeed),
+      _sourceId: 'seed',
     }));
     fullMirrors.sort((a, b) => a.priority - b.priority);
     const primary = fullMirrors[0];
@@ -1201,13 +1268,17 @@ export function buildSeedTvChannels(): AggregatedTvChannel[] {
       fc.mirrors && fc.mirrors.length > 0
         ? fc.mirrors
         : [{ url: fc.url, label: 'FAST Chính', isDrm: false, manifestType: 'hls' as const }];
-    const fullMirrors: AggregatedStreamMirror[] = rawMirrors.map((m, idx) => ({
-      url: m.url,
-      label: m.label || (idx === 0 ? 'FAST Chính' : `FAST #${idx + 1}`),
-      isDrm: false,
-      manifestType: 'hls' as const,
-      priority: computeMirrorPriority(m.url, false, idx === 0 ? 'fast-primary' : 'fast-mirror'),
-    }));
+    const fullMirrors: AggregatedStreamMirror[] = rawMirrors.map((m, idx) => {
+      const srcId = idx === 0 ? 'fast-primary' : 'fast-mirror';
+      return {
+        url: m.url,
+        label: m.label || (idx === 0 ? 'FAST Chính' : `FAST #${idx + 1}`),
+        isDrm: false,
+        manifestType: 'hls' as const,
+        priority: computeDynamicMirrorPriority(m.url, false, srcId, tvSpeed),
+        _sourceId: srcId,
+      };
+    });
     return {
       id: fc.tvgId || fc.id,
       name: fc.name,
@@ -1276,12 +1347,13 @@ export function mergeLiveTvSources(opts: {
   primaryChannels: AggregatedTvChannel[];
   supplementalLists?: AggregatedTvChannel[][];
   includeSeeds?: boolean;
+  tvSpeed?: TvSpeedTelemetryDoc;
 }): {
   channels: AggregatedTvChannel[];
   drmCount: number;
   totalMirrors: number;
 } {
-  const { primaryChannels, supplementalLists = [], includeSeeds = true } = opts;
+  const { primaryChannels, supplementalLists = [], includeSeeds = true, tvSpeed } = opts;
   const buckets = new Map<string, MutableChannelBucket>();
   let seq = 0;
 
@@ -1291,13 +1363,23 @@ export function mergeLiveTvSources(opts: {
     isPrimaryVmttv: boolean
   ) => {
     const rawKey = canonicalChannelKey(ch.name);
+    const defaultSrcId = isSeed ? 'seed' : 'vmttv';
     const fullMirrors: AggregatedStreamMirror[] =
       ch._mirrorsFull && ch._mirrorsFull.length > 0
-        ? ch._mirrorsFull
+        ? ch._mirrorsFull.map((m) => ({
+            ...m,
+            priority: computeDynamicMirrorPriority(
+              m.url,
+              m.isDrm,
+              m._sourceId || defaultSrcId,
+              tvSpeed
+            ),
+          }))
         : ch.mirrors.map((m) => ({
             ...m,
-            priority: computeMirrorPriority(m.url, m.isDrm, isSeed ? 'seed' : 'vmttv'),
+            priority: computeDynamicMirrorPriority(m.url, m.isDrm, defaultSrcId, tvSpeed),
             _ckSpec: m.clearKey ? buildClearKeySpec('clearkey', m.clearKey) : undefined,
+            _sourceId: defaultSrcId,
           }));
 
     // Legacy vtvdigital.vn/manifest/vtv6 path now broadcasts VTV10 (renamed from VTV Can Tho on 30/03/2026).
@@ -1372,7 +1454,7 @@ export function mergeLiveTvSources(opts: {
   };
 
   if (includeSeeds) {
-    for (const seedCh of buildSeedTvChannels()) {
+    for (const seedCh of buildSeedTvChannels(tvSpeed)) {
       absorb(seedCh, true, false);
     }
   }
