@@ -63,6 +63,196 @@ export interface ScanResult {
 }
 
 export const SOURCE_REGISTRY_KV_KEY = 'source_domains:v1';
+export const MOVIE_SPEED_KV_KEY = 'movie_speed_telemetry:v1';
+
+export type BenchmarkMovieSourceId = 'kkphim' | 'vsmov' | 'cobephim' | 'nguonc' | 'showbox';
+
+export const BENCHMARK_MOVIE_SOURCE_IDS: BenchmarkMovieSourceId[] = [
+  'kkphim',
+  'cobephim',
+  'showbox',
+  'vsmov',
+  'nguonc',
+];
+
+export interface MovieSourceSpeedMetric {
+  id: BenchmarkMovieSourceId;
+  label: string;
+  ok: boolean;
+  apiLatencyMs: number;
+  streamTtfbMs: number;
+  throughputMbps: number;
+  requiredMbps: number;
+  speedScore: number;
+  tier: 'fast' | 'good' | 'slow' | 'down';
+  cdnHost?: string;
+  note?: string;
+  checkedAt: number;
+}
+
+export interface MovieSpeedTelemetryDoc {
+  version: 1;
+  measuredBy: 'note8-vn' | 'default';
+  wanMode?: string;
+  updatedAt: number;
+  ranking: BenchmarkMovieSourceId[];
+  metrics: Record<BenchmarkMovieSourceId, MovieSourceSpeedMetric>;
+}
+
+const DEFAULT_MOVIE_LABELS: Record<BenchmarkMovieSourceId, string> = {
+  kkphim: 'KKPhim',
+  vsmov: 'VSMov',
+  cobephim: 'CoBePhim',
+  nguonc: 'NguonC',
+  showbox: 'Quốc tế 4K',
+};
+
+let memoryMovieSpeedCache: { doc: MovieSpeedTelemetryDoc; expiresAt: number } | null = null;
+
+export function buildDefaultMovieSpeedTelemetry(now = Date.now()): MovieSpeedTelemetryDoc {
+  const defaultScores: Record<BenchmarkMovieSourceId, number> = {
+    kkphim: 92,
+    cobephim: 84,
+    showbox: 78,
+    vsmov: 62,
+    nguonc: 55,
+  };
+  const metrics = {} as Record<BenchmarkMovieSourceId, MovieSourceSpeedMetric>;
+  for (const id of BENCHMARK_MOVIE_SOURCE_IDS) {
+    const sc = defaultScores[id];
+    metrics[id] = {
+      id,
+      label: DEFAULT_MOVIE_LABELS[id],
+      ok: true,
+      apiLatencyMs: 350,
+      streamTtfbMs: 320,
+      throughputMbps: sc >= 80 ? 12.0 : 4.5,
+      requiredMbps: 3.2,
+      speedScore: sc,
+      tier: sc >= 80 ? 'fast' : 'good',
+      checkedAt: now,
+    };
+  }
+  return {
+    version: 1,
+    measuredBy: 'default',
+    updatedAt: now,
+    ranking: [...BENCHMARK_MOVIE_SOURCE_IDS],
+    metrics,
+  };
+}
+
+export function sanitizeMovieSpeedTelemetry(
+  raw: any,
+  now = Date.now()
+): MovieSpeedTelemetryDoc {
+  const base = buildDefaultMovieSpeedTelemetry(now);
+  if (!raw || typeof raw !== 'object') return base;
+  const rawMetrics = raw.metrics && typeof raw.metrics === 'object' ? raw.metrics : {};
+  const metrics = {} as Record<BenchmarkMovieSourceId, MovieSourceSpeedMetric>;
+
+  for (const id of BENCHMARK_MOVIE_SOURCE_IDS) {
+    const m = rawMetrics[id];
+    if (!m || typeof m !== 'object') {
+      metrics[id] = base.metrics[id];
+      continue;
+    }
+    const ok = Boolean(m.ok);
+    const apiLatencyMs = Math.max(0, Math.min(30_000, Math.round(Number(m.apiLatencyMs) || 0)));
+    const streamTtfbMs = Math.max(0, Math.min(30_000, Math.round(Number(m.streamTtfbMs) || 0)));
+    const throughputMbps = Math.max(
+      0,
+      Math.min(1000, Math.round((Number(m.throughputMbps) || 0) * 100) / 100)
+    );
+    const requiredMbps = Math.max(0.5, Math.min(50, Number(m.requiredMbps) || 3.2));
+    const speedScore = ok
+      ? Math.max(1, Math.min(100, Math.round(Number(m.speedScore) || 1)))
+      : 0;
+    const tier: 'fast' | 'good' | 'slow' | 'down' = !ok
+      ? 'down'
+      : speedScore >= 78
+      ? 'fast'
+      : speedScore >= 52
+      ? 'good'
+      : 'slow';
+
+    metrics[id] = {
+      id,
+      label: DEFAULT_MOVIE_LABELS[id],
+      ok,
+      apiLatencyMs,
+      streamTtfbMs,
+      throughputMbps,
+      requiredMbps,
+      speedScore,
+      tier,
+      ...(typeof m.cdnHost === 'string' && m.cdnHost ? { cdnHost: m.cdnHost.slice(0, 80) } : {}),
+      ...(typeof m.note === 'string' && m.note ? { note: m.note.slice(0, 120) } : {}),
+      checkedAt: Number(m.checkedAt) > 0 ? Number(m.checkedAt) : now,
+    };
+  }
+
+  const ranking = [...BENCHMARK_MOVIE_SOURCE_IDS].sort((a, b) => {
+    const ma = metrics[a];
+    const mb = metrics[b];
+    if (ma.ok !== mb.ok) return ma.ok ? -1 : 1;
+    if (mb.speedScore !== ma.speedScore) return mb.speedScore - ma.speedScore;
+    return mb.throughputMbps - ma.throughputMbps;
+  });
+
+  return {
+    version: 1,
+    measuredBy: raw.measuredBy === 'note8-vn' ? 'note8-vn' : 'default',
+    ...(typeof raw.wanMode === 'string' && raw.wanMode ? { wanMode: raw.wanMode.slice(0, 16) } : {}),
+    updatedAt: Number(raw.updatedAt) > 0 ? Number(raw.updatedAt) : now,
+    ranking,
+    metrics,
+  };
+}
+
+export async function getMovieSpeedTelemetry(
+  env: any,
+  forceRefresh = false
+): Promise<MovieSpeedTelemetryDoc> {
+  const now = Date.now();
+  if (!forceRefresh && memoryMovieSpeedCache && memoryMovieSpeedCache.expiresAt > now) {
+    return memoryMovieSpeedCache.doc;
+  }
+  const kv = env?.CARHUB_KV;
+  if (kv && typeof kv.get === 'function') {
+    try {
+      const rawStr = await kv.get(MOVIE_SPEED_KV_KEY);
+      if (rawStr) {
+        const parsed = sanitizeMovieSpeedTelemetry(JSON.parse(rawStr), now);
+        // Honor Note 8 telemetry when fresh (< 2 hours); otherwise fall back cleanly to defaults
+        if (now - parsed.updatedAt < 2 * 3600 * 1000) {
+          memoryMovieSpeedCache = { doc: parsed, expiresAt: now + 45_000 };
+          return parsed;
+        }
+      }
+    } catch {}
+  }
+  const fallback = buildDefaultMovieSpeedTelemetry(now);
+  memoryMovieSpeedCache = { doc: fallback, expiresAt: now + 30_000 };
+  return fallback;
+}
+
+export async function saveMovieSpeedTelemetry(
+  env: any,
+  rawPayload: any
+): Promise<MovieSpeedTelemetryDoc> {
+  const now = Date.now();
+  const doc = sanitizeMovieSpeedTelemetry(
+    { ...rawPayload, measuredBy: 'note8-vn', updatedAt: now },
+    now
+  );
+  memoryMovieSpeedCache = { doc, expiresAt: now + 45_000 };
+  const kv = env?.CARHUB_KV;
+  if (kv && typeof kv.put === 'function') {
+    await kv.put(MOVIE_SPEED_KV_KEY, JSON.stringify(doc));
+  }
+  return doc;
+}
 const MEMORY_CACHE_TTL_MS = 60_000;
 const HEARTBEAT_KV_WRITE_MS = 6 * 3600 * 1000;
 const SELF_HEAL_COOLDOWN_MS = 5 * 60 * 1000;
@@ -1136,10 +1326,14 @@ export async function selfHealSingleSource(
   }
 }
 
-export function getPublicRegistryView(doc: SourceRegistryDoc) {
+export function getPublicRegistryView(
+  doc: SourceRegistryDoc,
+  movieSpeed?: MovieSpeedTelemetryDoc
+) {
   const cleanSources: Record<string, any> = {};
   for (const spec of SOURCE_SPECS) {
     const s = doc.sources[spec.id];
+    const sp = movieSpeed?.metrics?.[spec.id as BenchmarkMovieSourceId];
     cleanSources[spec.id] = {
       id: s.id,
       kind: s.kind,
@@ -1151,6 +1345,14 @@ export function getPublicRegistryView(doc: SourceRegistryDoc) {
       status: s.status,
       latencyMs: s.latencyMs,
       checkedAt: s.checkedAt,
+      ...(sp
+        ? {
+            speedScore: sp.speedScore,
+            throughputMbps: sp.throughputMbps,
+            streamTtfbMs: sp.streamTtfbMs,
+            speedTier: sp.tier,
+          }
+        : {}),
     };
   }
   return {
@@ -1162,6 +1364,7 @@ export function getPublicRegistryView(doc: SourceRegistryDoc) {
     totalCount: doc.totalCount,
     recentChanges: doc.recentChanges || [],
     sources: cleanSources,
+    ...(movieSpeed ? { movieSpeed } : {}),
   };
 }
 

@@ -15,6 +15,7 @@ import {
   shouldHideAdult,
 } from '../_lib/adultFilter';
 import {
+  crossSearchPartnerDirectServers,
   handleCobephimDetail,
   handleCobephimList,
   handleCobephimMeta,
@@ -25,6 +26,7 @@ import {
   handleNguoncSearch,
   handleResolveCobephim,
   resolveMovieSourceUrls,
+  sortServersByNote8Speed,
 } from '../_lib/movieSources';
 import {
   buildMovieTierServers,
@@ -43,7 +45,12 @@ import {
   readTextLimited,
   safeFetchExternal,
 } from '../_lib/security';
-import { getSourceRegistry, withSourceSelfHeal, type ManagedSourceId } from '../_lib/sourceScanner';
+import {
+  getMovieSpeedTelemetry,
+  getSourceRegistry,
+  withSourceSelfHeal,
+  type ManagedSourceId,
+} from '../_lib/sourceScanner';
 
 type MovieSource = 'kkphim' | 'vsmov' | 'cobephim' | 'nguonc' | 'k20' | 'showbox';
 
@@ -928,8 +935,12 @@ async function handleMovieRequest(
 
     if (source === 'showbox') {
       try {
-        const reg = await getSourceRegistry(env);
+        const [reg, movieSpeed] = await Promise.all([
+          getSourceRegistry(env),
+          getMovieSpeedTelemetry(env),
+        ]);
         const detail = await handleShowboxDetail(slug, resolveMovieSourceUrls(reg), hideAdult);
+        detail.servers = sortServersByNote8Speed(detail.servers || [], movieSpeed);
         return new Response(JSON.stringify(detail), {
           status: 200,
           headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=180, s-maxage=180' },
@@ -944,13 +955,17 @@ async function handleMovieRequest(
 
     if (source === 'cobephim') {
       try {
-        const detail = await runHealed('cobephim', (urls) => handleCobephimDetail(slug, urls));
+        const [detail, movieSpeed] = await Promise.all([
+          runHealed('cobephim', (urls) => handleCobephimDetail(slug, urls)),
+          getMovieSpeedTelemetry(env),
+        ]);
         if (hideAdult && isAdultNormalizedMovie(detail)) {
           return new Response(
             JSON.stringify({ error: 'Nội dung 18+ đã được ẩn bởi Chế độ Gia đình.' }),
             { status: 403, headers: JSON_HEADERS }
           );
         }
+        detail.servers = sortServersByNote8Speed(detail.servers || [], movieSpeed);
         return new Response(JSON.stringify(detail), {
           status: 200,
           headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=180, s-maxage=180' },
@@ -965,13 +980,17 @@ async function handleMovieRequest(
 
     if (source === 'nguonc') {
       try {
-        const detail = await runHealed('nguonc', (urls) => handleNguoncDetail(slug, urls));
+        const [detail, movieSpeed] = await Promise.all([
+          runHealed('nguonc', (urls) => handleNguoncDetail(slug, urls)),
+          getMovieSpeedTelemetry(env),
+        ]);
         if (hideAdult && isAdultNormalizedMovie(detail)) {
           return new Response(
             JSON.stringify({ error: 'Nội dung 18+ đã được ẩn bởi Chế độ Gia đình.' }),
             { status: 403, headers: JSON_HEADERS }
           );
         }
+        detail.servers = sortServersByNote8Speed(detail.servers || [], movieSpeed);
         return new Response(JSON.stringify(detail), {
           status: 200,
           headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=180, s-maxage=180' },
@@ -985,19 +1004,24 @@ async function handleMovieRequest(
     }
 
     try {
-      const res = await runHealed(source === 'vsmov' ? 'vsmov' : 'kkphim', (urls) => {
-        const detailUrl =
-          source === 'vsmov'
-            ? `${urls.vsmovApiBase}/phim/${slug}`
-            : `${urls.kkphimApiBase}/phim/${slug}`;
-        return fetchJson(detailUrl);
-      });
+      const activePrimary: 'kkphim' | 'vsmov' = source === 'vsmov' ? 'vsmov' : 'kkphim';
+      const [res, reg, movieSpeed] = await Promise.all([
+        runHealed(activePrimary, (urls) => {
+          const detailUrl =
+            activePrimary === 'vsmov'
+              ? `${urls.vsmovApiBase}/phim/${slug}`
+              : `${urls.kkphimApiBase}/phim/${slug}`;
+          return fetchJson(detailUrl);
+        }),
+        getSourceRegistry(env),
+        getMovieSpeedTelemetry(env),
+      ]);
       const m = res?.movie;
       if (!m || typeof m !== 'object') {
         throw new Error('Không tìm thấy thông tin phim');
       }
 
-      const imgDomain = source === 'vsmov' ? VSMOV_IMAGE_BASE : CDN_IMAGE_BASE;
+      const imgDomain = activePrimary === 'vsmov' ? VSMOV_IMAGE_BASE : CDN_IMAGE_BASE;
       const baseItem = normalizeMovieItem(m, imgDomain, source);
       if (hideAdult && (detectAdultFromRawJson(m) || isAdultNormalizedMovie(baseItem))) {
         return new Response(
@@ -1006,10 +1030,11 @@ async function handleMovieRequest(
         );
       }
       const rawImdbId = typeof m?.imdb?.id === 'string' ? m.imdb.id.trim() : '';
-      const servers = Array.isArray(res?.episodes)
+      const primaryBadge = activePrimary === 'vsmov' ? '🍿 VSMov •' : '⚡ KKPhim •';
+      const primaryServers = Array.isArray(res?.episodes)
         ? res.episodes
             .map((srv: any) => ({
-              serverName: decodeEntities(srv?.server_name) || 'Server 1',
+              serverName: `${primaryBadge} ${decodeEntities(srv?.server_name) || 'Server 1'}`.trim(),
               episodes: Array.isArray(srv?.server_data)
                 ? srv.server_data
                     .map((ep: any) => ({
@@ -1024,14 +1049,28 @@ async function handleMovieRequest(
             }))
             .filter((srv: any) => srv.episodes.length > 0)
         : [];
+
+      // Dò chéo nguồn anh em (KKPhim <-> VSMov, tối đa 1.8s) để luôn có sẵn server tốc độ cao dự phòng & ưu tiên nguồn nhanh nhất do Note 8 đo!
+      const partnerServers = await crossSearchPartnerDirectServers({
+        slug,
+        name: baseItem.name,
+        originName: baseItem.originName,
+        year: baseItem.year,
+        excludeSource: activePrimary,
+        urls: resolveMovieSourceUrls(reg),
+      });
+
+      const combinedServers = [...primaryServers, ...partnerServers];
       if (
         /^tt\d{5,12}$/i.test(rawImdbId) &&
         baseItem.type !== 'series' &&
         baseItem.type !== 'tv' &&
-        servers.every((s) => s.episodes.length <= 1)
+        primaryServers.every((s) => s.episodes.length <= 1)
       ) {
-        servers.push(...buildMovieTierServers(rawImdbId).slice(0, 2));
+        combinedServers.push(...buildMovieTierServers(rawImdbId).slice(0, 2));
       }
+
+      const servers = sortServersByNote8Speed(combinedServers, movieSpeed);
 
       const detail = {
         ...baseItem,
@@ -1235,6 +1274,24 @@ async function handleMovieRequest(
 
       if (!m3u8Url) {
         throw new Error('Không tách được luồng HLS từ VSMov');
+      }
+
+      // Kiểm tra nhanh master.m3u8 có thực sự tồn tại trên CDN VSMov hay đã bị xóa ("Luồng không tồn tại")
+      const { response: checkM3u8 } = await safeFetchExternal(
+        m3u8Url,
+        {
+          method: 'GET',
+          headers: { 'User-Agent': UA, Referer: 'https://vsmov.com/', Range: 'bytes=0-255' },
+          signal: AbortSignal.timeout(2200),
+        },
+        2
+      );
+      const m3u8Head = await readTextLimited(checkM3u8, 4096);
+      if (!checkM3u8.ok && checkM3u8.status !== 206) {
+        throw new Error(`Luồng VSMov không tồn tại (HTTP ${checkM3u8.status})`);
+      }
+      if (!m3u8Head.ok || !m3u8Head.text.includes('#EXTM3U')) {
+        throw new Error('Luồng VSMov không tồn tại hoặc đã bị gỡ');
       }
 
       // Tách danh sách phụ đề WebVTT (.vtt) nếu có (ưu tiên Tiếng Việt lên đầu)

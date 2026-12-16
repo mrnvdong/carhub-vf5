@@ -32,9 +32,11 @@ import {
 } from '../types';
 import {
   MOVIE_YEARS,
+  MovieSpeedTelemetry,
   fetchMovieDetail,
   fetchMovieList,
   fetchMovieMeta,
+  fetchMovieSpeedTelemetry,
   getMovieKey,
   getMovieTabsForSource,
   loadMovieFavorites,
@@ -158,8 +160,54 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
   const [selectedSortLang, setSelectedSortLang] = useState<string>('');
   const [page, setPage] = useState<number>(1);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
+  const [movieSpeed, setMovieSpeed] = useState<MovieSpeedTelemetry | null>(null);
+  const userManuallyPickedSourceRef = useRef<boolean>(false);
+  const failedServersRef = useRef<Set<number>>(new Set());
+
+  // Tải bảng xếp hạng tốc độ CDN thực tế do Note 8 Homeserver quét 24/7 & tự động ưu tiên nguồn nhanh nhất!
+  useEffect(() => {
+    let cancelled = false;
+    fetchMovieSpeedTelemetry()
+      .then((ms) => {
+        if (cancelled || !ms) return;
+        setMovieSpeed(ms);
+        if (!userManuallyPickedSourceRef.current && Array.isArray(ms.ranking) && ms.ranking.length > 0) {
+          const curMetric = ms.metrics?.[movieSource];
+          // Nếu nguồn hiện tại đang chậm (< 75 điểm, vd VSMov Backblaze hoặc NguonC embed) -> tự chuyển sang nguồn Việt/4K tốc độ cao nhất!
+          if (!curMetric || !curMetric.ok || curMetric.speedScore < 75) {
+            const bestViFirst =
+              ms.ranking.find(
+                (id) =>
+                  (id === 'kkphim' || id === 'cobephim') &&
+                  (ms.metrics?.[id]?.speedScore || 0) >= 80
+              ) || ms.ranking[0];
+            if (bestViFirst && bestViFirst !== movieSource) {
+              setMovieSourceState(bestViFirst);
+              try {
+                localStorage.setItem('carhub_movie_source', bestViFirst);
+              } catch {}
+            }
+          }
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const orderedSourceOptions = useMemo(() => {
+    if (!movieSpeed?.metrics) return MOVIE_SOURCE_OPTIONS;
+    return [...MOVIE_SOURCE_OPTIONS].sort((a, b) => {
+      const sa = movieSpeed.metrics[a.id]?.speedScore ?? 50;
+      const sb = movieSpeed.metrics[b.id]?.speedScore ?? 50;
+      return sb - sa;
+    });
+  }, [movieSpeed]);
 
   const handleChangeMovieSource = (nextSource: MovieSource) => {
+    userManuallyPickedSourceRef.current = true;
     if (nextSource === movieSource) return;
     setMovieSourceState(nextSource);
     try {
@@ -284,14 +332,15 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
               merged.push(withSrc);
             }
           }
-          // Ưu tiên 4K & Thuyết minh/Lồng tiếng lên đầu cho tài xế VF5!
+          // Ưu tiên nguồn có tốc độ CDN cao nhất (do Note 8 đo thực tế) + 4K & Thuyết minh/Lồng tiếng lên đầu!
           const scoreMovie = (m: MovieItem): number => {
             let s = 0;
+            const srcScore = movieSpeed?.metrics?.[m.source || 'kkphim']?.speedScore ?? 70;
+            s += Math.round(srcScore / 15);
             if ((m.quality || '').toUpperCase().includes('4K')) s += 4;
             const lowLang = (m.lang || '').toLowerCase();
             if (lowLang.includes('thuyết minh') || lowLang.includes('lồng tiếng')) s += 3;
             if (lowLang.includes('song ngữ')) s += 2;
-            if (m.source === 'kkphim' || m.source === 'vsmov') s += 1;
             return s;
           };
           merged.sort((a, b) => scoreMovie(b) - scoreMovie(a));
@@ -445,6 +494,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
         setEpisodeIdx(targetEp);
         setResumeTimeSec(targetResume);
         setEpisodeChunkPage(Math.floor(targetEp / 30));
+        failedServersRef.current = new Set([targetSrv]);
 
         // Với nguồn chỉ có Embed (như VSMov), lưu luôn tập đang mở vào "Tiếp tục xem"
         const chosenSrv = normalizedDet.servers[targetSrv];
@@ -509,14 +559,57 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
     const nextSrv = movieDetail.servers[nextSrvIdx];
     if (!nextSrv) return;
     const clampedEp = Math.min(episodeIdx, Math.max(0, nextSrv.episodes.length - 1));
+    failedServersRef.current.add(nextSrvIdx);
     setServerIdx(nextSrvIdx);
     setEpisodeIdx(clampedEp);
     setResumeTimeSec(latestPlayPosRef.current);
     onNotifyToast(`🎙️ Đã chuyển sang ${nextSrv.serverName}`);
   };
 
+  // Tự động nhảy sang Server tốc độ cao tiếp theo khi server hiện tại lag (>7.5s) hoặc báo luồng không tồn tại!
+  const handleAutoSwitchServer = useCallback(
+    (reason: string): boolean => {
+      if (!movieDetail || movieDetail.servers.length <= 1) return false;
+      failedServersRef.current.add(serverIdx);
+
+      const isDirectServer = (idx: number) => {
+        const srv = movieDetail.servers[idx];
+        const low = (srv?.serverName || '').toLowerCase();
+        if (low.includes('4k') && (movieDetail.source === 'cobephim' || activeTarget?.source === 'cobephim')) {
+          return false;
+        }
+        const ep = srv?.episodes?.[Math.min(episodeIdx, Math.max(0, (srv?.episodes?.length || 1) - 1))];
+        if (!ep) return false;
+        return Boolean(
+          ep.linkM3u8 ||
+            ep.linkEmbed?.includes('streamvsmov.com/video/') ||
+            ep.linkEmbed?.startsWith('cobephim-ep://')
+        );
+      };
+
+      let nextIdx = movieDetail.servers.findIndex(
+        (_s, idx) => !failedServersRef.current.has(idx) && isDirectServer(idx)
+      );
+      if (nextIdx < 0) {
+        nextIdx = movieDetail.servers.findIndex((_s, idx) => !failedServersRef.current.has(idx));
+      }
+      if (nextIdx < 0) return false;
+
+      failedServersRef.current.add(nextIdx);
+      const nextSrv = movieDetail.servers[nextIdx];
+      const clampedEp = Math.min(episodeIdx, Math.max(0, nextSrv.episodes.length - 1));
+      setServerIdx(nextIdx);
+      setEpisodeIdx(clampedEp);
+      setResumeTimeSec(latestPlayPosRef.current);
+      onNotifyToast(`⚡ ${reason} → Tự chuyển sang ${nextSrv.serverName}`);
+      return true;
+    },
+    [movieDetail, serverIdx, episodeIdx, activeTarget?.source, onNotifyToast]
+  );
+
   const handleSelectEpisode = (idx: number) => {
     if (idx < 0 || idx >= activeEpisodes.length) return;
+    failedServersRef.current = new Set([serverIdx]);
     setEpisodeIdx(idx);
     setResumeTimeSec(0);
     latestPlayPosRef.current = 0;
@@ -785,6 +878,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
                 onNextEpisode={() => handleSelectEpisode(episodeIdx + 1)}
                 onBeforePlay={onPauseOtherAudio}
                 onProgressSave={handleProgressSave}
+                onAutoSwitchServer={handleAutoSwitchServer}
                 onNotifyToast={onNotifyToast}
                 drivingVideoLock={drivingVideoLock}
                 currentSpeedKmh={currentSpeedKmh}
@@ -1127,6 +1221,8 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
                   ? `Lịch sử phim đang xem (${visibleHistory.length})`
                   : searchKeyword
                   ? `Kết quả "${searchKeyword}" (${totalItems} phim)`
+                  : movieSpeed?.metrics?.[movieSource]?.ok
+                  ? `📡 Note 8 quét tốc độ: ${movieSpeed.metrics[movieSource]!.throughputMbps.toFixed(1)} Mbps (${movieSpeed.metrics[movieSource]!.streamTtfbMs}ms) • Ưu tiên server nhanh nhất`
                   : movieSource === 'showbox'
                   ? 'Quốc tế 4K/1080p • Đa nguồn NoTorrent/MovieBox + Phụ đề Việt'
                   : movieSource === 'nguonc'
@@ -1148,19 +1244,35 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
           <div
             className={`flex items-center p-1 rounded-xl border gap-1 overflow-x-auto no-scrollbar max-w-full ${theme.segTrack}`}
           >
-            {MOVIE_SOURCE_OPTIONS.map((opt) => {
+            {orderedSourceOptions.map((opt, idx) => {
               const active = movieSource === opt.id;
+              const metric = movieSpeed?.metrics?.[opt.id];
+              const isFastest = idx === 0 && metric?.tier === 'fast';
               return (
                 <button
                   key={opt.id}
                   type="button"
                   onClick={() => handleChangeMovieSource(opt.id)}
+                  title={
+                    metric?.ok
+                      ? `Note 8 đo thực tế: ${metric.throughputMbps.toFixed(1)} Mbps • TTFB ${metric.streamTtfbMs}ms (${metric.speedScore} điểm)`
+                      : opt.label
+                  }
                   className={`h-9 px-2.5 sm:px-3 rounded-lg text-xs font-black flex items-center justify-center gap-1 whitespace-nowrap shrink-0 active:scale-95 transition ${
                     active ? opt.activeClass : theme.segIdle
                   }`}
                 >
                   <span>{opt.icon}</span>
                   <span>{opt.label}</span>
+                  {isFastest && (
+                    <span
+                      className={`px-1 py-0.2 rounded text-[0.58rem] font-black ${
+                        active ? 'bg-black/20 text-current' : 'bg-emerald-500/20 text-emerald-400'
+                      }`}
+                    >
+                      {metric!.throughputMbps.toFixed(0)}M
+                    </span>
+                  )}
                 </button>
               );
             })}

@@ -1,10 +1,12 @@
 // Cloudflare Pages Function fallback for /api/sources (when hit via pages.dev directly)
 import { buildTrustedJsonHeaders, isTrustedAppRequest } from '../_lib/security';
 import {
+  getMovieSpeedTelemetry,
   getPublicRegistryView,
   getSourceRegistry,
   hasValidScannerKey,
   runDomainScan,
+  saveMovieSpeedTelemetry,
   type ManagedSourceId,
 } from '../_lib/sourceScanner';
 
@@ -22,7 +24,32 @@ export const onRequest: PagesFunction = async (context) => {
   }
 
   const reqUrl = new URL(request.url);
-  if (request.method === 'POST' || reqUrl.searchParams.get('action') === 'scan') {
+  const action = (reqUrl.searchParams.get('action') || '').trim().toLowerCase();
+
+  if (request.method === 'POST' && action === 'telemetry') {
+    if (!hasValidScannerKey(request, env)) {
+      return new Response(JSON.stringify({ ok: false, error: 'Unauthorized telemetry push' }), {
+        status: 401,
+        headers: JSON_HEADERS,
+      });
+    }
+    let payload: any = {};
+    try {
+      payload = await request.json();
+    } catch {
+      return new Response(JSON.stringify({ ok: false, error: 'Invalid JSON payload' }), {
+        status: 400,
+        headers: JSON_HEADERS,
+      });
+    }
+    const saved = await saveMovieSpeedTelemetry(env, payload);
+    return new Response(JSON.stringify({ ok: true, movieSpeed: saved }), {
+      status: 200,
+      headers: { ...JSON_HEADERS, 'Cache-Control': 'no-store' },
+    });
+  }
+
+  if (request.method === 'POST' || action === 'scan') {
     const keyValid = hasValidScannerKey(request, env);
     if (!keyValid && !isTrustedAppRequest(request)) {
       return new Response(JSON.stringify({ ok: false, error: 'Unauthorized scanner request' }), {
@@ -49,8 +76,11 @@ export const onRequest: PagesFunction = async (context) => {
     );
   }
 
-  const reg = await getSourceRegistry(env);
-  return new Response(JSON.stringify(getPublicRegistryView(reg)), {
+  const [reg, movieSpeed] = await Promise.all([
+    getSourceRegistry(env),
+    getMovieSpeedTelemetry(env),
+  ]);
+  return new Response(JSON.stringify(getPublicRegistryView(reg, movieSpeed)), {
     status: 200,
     headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=60, s-maxage=60' },
   });

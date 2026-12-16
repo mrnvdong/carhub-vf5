@@ -1,9 +1,11 @@
 import { buildTrustedJsonHeaders, isTrustedAppRequest } from '../functions/_lib/security.ts';
 import {
+  getMovieSpeedTelemetry,
   getPublicRegistryView,
   getSourceRegistry,
   hasValidScannerKey,
   runDomainScan,
+  saveMovieSpeedTelemetry,
 } from '../functions/_lib/sourceScanner.ts';
 
 const UPSTREAM = 'https://carhub-vf5.pages.dev';
@@ -76,6 +78,36 @@ async function handleSourcesEndpoint(request, incomingUrl, env, ctx) {
 
   const isAdmin = hasValidScannerKey(request, env);
   const action = (incomingUrl.searchParams.get('action') || '').trim().toLowerCase();
+  const isTelemetry =
+    request.method === 'POST' &&
+    (incomingUrl.pathname === '/api/sources/telemetry' || action === 'telemetry');
+
+  if (isTelemetry) {
+    if (!isAdmin) {
+      return new Response(JSON.stringify({ ok: false, error: 'Unauthorized telemetry push' }), {
+        status: 401,
+        headers: jsonHeaders,
+      });
+    }
+    let payload = {};
+    try {
+      payload = await request.json();
+    } catch {
+      return new Response(JSON.stringify({ ok: false, error: 'Invalid JSON payload' }), {
+        status: 400,
+        headers: jsonHeaders,
+      });
+    }
+    const saved = await saveMovieSpeedTelemetry(env, payload);
+    if (caches?.default) {
+      ctx.waitUntil(caches.default.delete(new Request(SOURCES_CACHE_KEY)).catch(() => {}));
+    }
+    return new Response(JSON.stringify({ ok: true, movieSpeed: saved }), {
+      status: 200,
+      headers: { ...jsonHeaders, 'Cache-Control': 'no-store' },
+    });
+  }
+
   const isScan =
     (request.method === 'POST' &&
       (incomingUrl.pathname === '/api/sources/scan' || action === 'scan' || action === '')) ||
@@ -143,8 +175,11 @@ async function handleSourcesEndpoint(request, incomingUrl, env, ctx) {
     } catch {}
   }
 
-  const reg = await getSourceRegistry(env, bypass);
-  const serialized = JSON.stringify(getPublicRegistryView(reg));
+  const [reg, movieSpeed] = await Promise.all([
+    getSourceRegistry(env, bypass),
+    getMovieSpeedTelemetry(env, bypass),
+  ]);
+  const serialized = JSON.stringify(getPublicRegistryView(reg, movieSpeed));
   if (cache) {
     ctx.waitUntil(
       cache

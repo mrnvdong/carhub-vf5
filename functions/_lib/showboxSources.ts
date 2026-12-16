@@ -74,6 +74,33 @@ function stripScraperEmojis(raw: string): string {
     .trim();
 }
 
+export function isReleasedAndStreamableCinemetaMeta(
+  meta: any,
+  mediaType: 'movie' | 'series' = 'movie',
+  nowMs = Date.now()
+): boolean {
+  const yearRaw = String(meta?.releaseInfo || meta?.year || '').trim();
+  const yearNum = parseInt(yearRaw.slice(0, 4), 10) || 0;
+  const curYear = new Date(nowMs).getUTCFullYear();
+  if (yearNum > curYear) return false;
+
+  const releasedStr = typeof meta?.released === 'string' ? meta.released.trim() : '';
+  const releasedMs = releasedStr ? Date.parse(releasedStr) : NaN;
+  if (Number.isFinite(releasedMs)) {
+    // Future unreleased theatrical titles have zero streams
+    if (releasedMs > nowMs + 86_400_000) return false;
+    // Brand-new theatrical movies (< 35 days in cinemas) rarely have non-camrip 4K/1080p WEB-DL streams yet
+    if (mediaType === 'movie' && nowMs - releasedMs < 35 * 86_400_000) return false;
+  } else if (yearNum >= curYear) {
+    // Current-year entry with no release date in Cinemeta is an unscheduled announcement
+    return false;
+  }
+
+  const ratingNum = parseFloat(String(meta?.imdbRating || '0')) || 0;
+  if (yearNum >= curYear && ratingNum <= 0) return false;
+  return true;
+}
+
 function normalizeCinemetaItem(meta: any, fallbackMediaType: 'movie' | 'series' = 'movie') {
   const imdbId = String(meta?.id || meta?.imdb_id || '').trim();
   const mediaType =
@@ -148,7 +175,11 @@ export async function handleShowboxList(opts: {
   const data = await fetchJsonFast(url, 7000);
   const metas = Array.isArray(data?.metas) ? data.metas : [];
   let items = metas
-    .filter((m: any) => String(m?.id || m?.imdb_id || '').startsWith('tt'))
+    .filter(
+      (m: any) =>
+        String(m?.id || m?.imdb_id || '').startsWith('tt') &&
+        isReleasedAndStreamableCinemetaMeta(m, cType)
+    )
     .map((m: any) => normalizeCinemetaItem(m, cType));
 
   if (opts.hideAdult !== false) {
@@ -223,6 +254,7 @@ async function findMatchingVietnameseServers(
   const matchesCandidate = (cand: any): boolean => {
     const cy = parseInt(String(cand?.year || '0').slice(0, 4), 10) || 0;
     if (year > 0 && cy > 0 && Math.abs(year - cy) > 1) return false;
+    if (year >= 2024 && cy === 0) return false;
     const n1 = normalizeCompareTitle(String(cand?.origin_name || ''));
     const n2 = normalizeCompareTitle(String(cand?.name || ''));
     return (n1.length >= 2 && n1 === targetNorm) || (n2.length >= 2 && n2 === targetNorm);

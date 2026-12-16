@@ -594,12 +594,56 @@ function cleanVariantPlaylistClient(
   return { text: out.join('\n') + '\n', strippedCount };
 }
 
-// Lọc quảng cáo M3U8 trực tiếp từ trình duyệt người dùng (không đi qua IP datacenter nên không bao giờ bị CDN chặn 404!)
+export interface MovieSourceSpeedMetric {
+  id: MovieSource;
+  label: string;
+  ok: boolean;
+  apiLatencyMs: number;
+  streamTtfbMs: number;
+  throughputMbps: number;
+  requiredMbps: number;
+  speedScore: number;
+  tier: 'fast' | 'good' | 'slow' | 'down';
+  cdnHost?: string;
+  note?: string;
+  checkedAt: number;
+}
+
+export interface MovieSpeedTelemetry {
+  version: number;
+  measuredBy: string;
+  wanMode?: string;
+  updatedAt: number;
+  ranking: MovieSource[];
+  metrics: Partial<Record<MovieSource, MovieSourceSpeedMetric>>;
+}
+
+let cachedMovieSpeed: { data: MovieSpeedTelemetry; ts: number } | null = null;
+
+export async function fetchMovieSpeedTelemetry(
+  forceRefresh = false
+): Promise<MovieSpeedTelemetry | null> {
+  if (!forceRefresh && cachedMovieSpeed && Date.now() - cachedMovieSpeed.ts < 120_000) {
+    return cachedMovieSpeed.data;
+  }
+  try {
+    const res = await fetch('/api/sources', { signal: AbortSignal.timeout(4500) });
+    if (!res.ok) return cachedMovieSpeed?.data || null;
+    const json = await res.json();
+    const ms = json?.movieSpeed as MovieSpeedTelemetry | undefined;
+    if (ms && Array.isArray(ms.ranking) && ms.metrics) {
+      cachedMovieSpeed = { data: ms, ts: Date.now() };
+      return ms;
+    }
+  } catch {}
+  return cachedMovieSpeed?.data || null;
+}
+
 export async function fetchAndCleanMovieM3u8(
   rawM3u8Url: string
 ): Promise<{ blobUrl: string; strippedCount: number }> {
   const fetchText = async (u: string) => {
-    const res = await fetch(u, { mode: 'cors' });
+    const res = await fetch(u, { mode: 'cors', signal: AbortSignal.timeout(1400) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return { text: await res.text(), finalUrl: res.url || u };
   };

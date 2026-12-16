@@ -2,8 +2,8 @@
 // - CoBePhim (dynamic KV mirror + public /api/v1 — Song Ngữ, Đa Server KK/VS)
 // - NguonC   (dynamic KV mirror — 33.800+ phim mới + Tự động ghép luồng Direct HLS Sạch QC từ KK/VS)
 
-import type { SourceRegistryDoc } from './sourceScanner.ts';
-import { detectAdultFromRawJson } from './adultFilter.ts';
+import type { MovieSpeedTelemetryDoc, SourceRegistryDoc } from './sourceScanner.ts';
+import { detectAdultFromRawJson, stripAccents } from './adultFilter.ts';
 
 export type ExtraMovieSource = 'cobephim' | 'nguonc' | 'k20';
 
@@ -839,6 +839,150 @@ function decodeLegacyK20Slug(
   };
 }
 
+function normalizeTitleForCrossMatch(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return stripAccents(decodeEntities(raw))
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '');
+}
+
+export async function crossSearchPartnerDirectServers(opts: {
+  slug?: string;
+  name: string;
+  originName?: string;
+  year?: number;
+  excludeSource?: 'kkphim' | 'vsmov';
+  urls?: MovieSourceUrls;
+}): Promise<Array<{ serverName: string; episodes: any[] }>> {
+  const resolved = resolveMovieSourceUrls();
+  const kkBase = (opts.urls?.kkphimApiBase || resolved.kkphimApiBase).replace(/\/+$/, '');
+  const vsBase = (opts.urls?.vsmovApiBase || resolved.vsmovApiBase).replace(/\/+$/, '');
+  const normName = normalizeTitleForCrossMatch(opts.name);
+  const normOrig = normalizeTitleForCrossMatch(opts.originName || '');
+  const targetYear = Number(opts.year) || 0;
+
+  const isSameMovie = (cand: any): boolean => {
+    if (!cand) return false;
+    const cy = parseInt(String(cand.year || '0').slice(0, 4), 10) || 0;
+    if (targetYear > 0 && cy > 0 && Math.abs(targetYear - cy) > 1) return false;
+    if (targetYear >= 2024 && cy === 0) return false;
+    const cName = normalizeTitleForCrossMatch(cand.name);
+    const cOrig = normalizeTitleForCrossMatch(cand.origin_name);
+    if (normOrig.length >= 3 && (cOrig === normOrig || cName === normOrig)) return true;
+    if (normName.length >= 3 && (cName === normName || cOrig === normName)) return true;
+    return false;
+  };
+
+  const tasks: Array<Promise<Array<{ serverName: string; episodes: any[] }>>> = [];
+
+  if (opts.excludeSource !== 'kkphim') {
+    tasks.push(
+      (async () => {
+        if (opts.slug && isSafeSlug(opts.slug)) {
+          try {
+            const direct = await fetchJson(`${kkBase}/phim/${opts.slug}`, 1700);
+            if (direct?.movie && isSameMovie(direct.movie)) {
+              const s = extractDirectHlsServersFromPartner(direct, '⚡ KKPhim •');
+              if (s.length > 0) return s;
+            }
+          } catch {}
+        }
+        const kw = (opts.originName || opts.name || '').trim();
+        if (kw.length < 2) return [];
+        const sJson = await fetchJson(
+          `${kkBase}/v1/api/tim-kiem?keyword=${encodeURIComponent(kw)}&limit=5`,
+          1900
+        );
+        const items: any[] = sJson?.data?.items || [];
+        const hit = items.find(isSameMovie);
+        if (!hit?.slug) return [];
+        const det = await fetchJson(`${kkBase}/phim/${hit.slug}`, 1900);
+        return extractDirectHlsServersFromPartner(det, '⚡ KKPhim •');
+      })().catch(() => [])
+    );
+  }
+
+  if (opts.excludeSource !== 'vsmov') {
+    tasks.push(
+      (async () => {
+        if (opts.slug && isSafeSlug(opts.slug)) {
+          try {
+            const direct = await fetchJson(`${vsBase}/phim/${opts.slug}`, 1700);
+            if (direct?.movie && isSameMovie(direct.movie)) {
+              const s = extractDirectHlsServersFromPartner(direct, '🍿 VSMov •');
+              if (s.length > 0) return s;
+            }
+          } catch {}
+        }
+        const kw = (opts.originName || opts.name || '').trim();
+        if (kw.length < 2) return [];
+        const sJson = await fetchJson(
+          `${vsBase}/tim-kiem?keyword=${encodeURIComponent(kw)}&limit=5`,
+          1900
+        );
+        const items: any[] = sJson?.items || sJson?.data?.items || [];
+        const hit = items.find(isSameMovie);
+        if (!hit?.slug) return [];
+        const det = await fetchJson(`${vsBase}/phim/${hit.slug}`, 1900);
+        return extractDirectHlsServersFromPartner(det, '🍿 VSMov •');
+      })().catch(() => [])
+    );
+  }
+
+  const settled = await Promise.all(tasks);
+  return settled.flat();
+}
+
+export function sortServersByNote8Speed<T extends { serverName: string; episodes: any[] }>(
+  servers: T[],
+  movieSpeed?: MovieSpeedTelemetryDoc | null
+): T[] {
+  if (!Array.isArray(servers) || servers.length <= 1) return servers;
+  const scoreOfSource = (id: 'kkphim' | 'vsmov' | 'cobephim' | 'nguonc' | 'showbox', fallback: number) => {
+    const m = movieSpeed?.metrics?.[id];
+    if (!m) return fallback;
+    return m.ok ? m.speedScore : 0;
+  };
+
+  const kkScore = scoreOfSource('kkphim', 92);
+  const cbScore = scoreOfSource('cobephim', 86);
+  const sbScore = scoreOfSource('showbox', 82);
+  const vsScore = scoreOfSource('vsmov', 60);
+
+  const serverRankScore = (srv: T): number => {
+    const low = (srv.serverName || '').toLowerCase();
+    const ep0 = srv.episodes?.[0] || {};
+    const m3u8 = String(ep0.linkM3u8 || '');
+    const emb = String(ep0.linkEmbed || '');
+
+    // Encrypted 4K CoBePhim server cannot be played directly -> always last
+    if (low.includes('4k') && emb.startsWith('cobephim-ep://')) return -100;
+
+    // Raw third-party iframe-only embed (e.g. embed13.streamc.xyz) -> always behind direct HLS!
+    const isDirectCapable =
+      Boolean(m3u8) ||
+      emb.includes('streamvsmov.com/video/') ||
+      emb.startsWith('cobephim-ep://');
+    if (!isDirectCapable) return 12;
+
+    if (m3u8.startsWith('k20-ep://')) return sbScore;
+    if (low.includes('kkphim') || low.includes('(kk)') || low.includes('hls sạch') || m3u8.includes('kvp') || m3u8.includes('phim1280')) {
+      return kkScore + 2;
+    }
+    if (low.includes('vsmov') || low.includes('(vs)') || low.includes('hls vs') || emb.includes('streamvsmov.com')) {
+      return vsScore;
+    }
+    if (emb.startsWith('cobephim-ep://')) return cbScore;
+    if (m3u8) return Math.max(kkScore, 75);
+    return 40;
+  };
+
+  return servers
+    .map((srv, idx) => ({ srv, idx, sc: serverRankScore(srv) }))
+    .sort((a, b) => (b.sc !== a.sc ? b.sc - a.sc : a.idx - b.idx))
+    .map((x) => x.srv);
+}
+
 function extractDirectHlsServersFromPartner(
   partnerRes: any,
   badgePrefix: string
@@ -914,34 +1058,23 @@ export async function handleNguoncDetail(slug: string, urls?: MovieSourceUrls) {
     };
   }
 
-  // Song song lấy chi tiết NguonC + dò nhanh Direct HLS Sạch QC (2.3s) trên KKPhim & VSMov cho cùng slug!
-  const [ncSettled, kkSettled, vsSettled] = await Promise.allSettled([
-    fetchJson(`${nguoncBase}/film/${slug}`, 9000),
-    fetchJson(`${kkBase}/phim/${slug}`, 2300),
-    fetchJson(`${vsBase}/phim/${slug}`, 2300),
-  ]);
-
-  if (ncSettled.status !== 'fulfilled' || !ncSettled.value?.movie) {
+  // Song song lấy chi tiết NguonC
+  const ncRes = await fetchJson(`${nguoncBase}/film/${slug}`, 8000);
+  if (!ncRes?.movie) {
     throw new Error('Không tìm thấy thông tin phim trên NguonC');
   }
 
-  const m = ncSettled.value.movie;
+  const m = ncRes.movie;
   const baseItem = normalizeNguoncItem(m);
 
-  // 1) Ưu tiên ghép các server Direct HLS Sạch QC (KKPhim / VSMov) lên đầu nếu khớp cùng bộ phim!
-  const directCleanServers: Array<{ serverName: string; episodes: any[] }> = [];
-  if (kkSettled.status === 'fulfilled' && kkSettled.value?.movie) {
-    const kkYear = Number(kkSettled.value.movie.year) || 0;
-    if (!baseItem.year || !kkYear || Math.abs(baseItem.year - kkYear) <= 1) {
-      directCleanServers.push(...extractDirectHlsServersFromPartner(kkSettled.value, '⚡ HLS Sạch'));
-    }
-  }
-  if (vsSettled.status === 'fulfilled' && vsSettled.value?.movie) {
-    const vsYear = Number(vsSettled.value.movie.year) || 0;
-    if (!baseItem.year || !vsYear || Math.abs(baseItem.year - vsYear) <= 1) {
-      directCleanServers.push(...extractDirectHlsServersFromPartner(vsSettled.value, '🍿 HLS VS'));
-    }
-  }
+  // 1) Tự động dò cả theo slug lẫn tên phim + tên gốc trên KKPhim & VSMov (1.8s) để lấy Direct HLS 1080p Sạch QC!
+  const directCleanServers = await crossSearchPartnerDirectServers({
+    slug,
+    name: baseItem.name,
+    originName: baseItem.originName,
+    year: baseItem.year,
+    urls: { kkphimApiBase: kkBase, vsmovApiBase: vsBase },
+  });
 
   // 2) Server gốc của NguonC (hỗ trợ cả m3u8 nếu có và Embed chống popup)
   const ncServers = Array.isArray(m.episodes)

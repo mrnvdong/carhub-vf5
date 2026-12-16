@@ -114,6 +114,7 @@ interface MoviePlayerStageProps {
   onNextEpisode: () => void;
   onBeforePlay: () => void;
   onProgressSave: (currentTime: number, duration: number) => void;
+  onAutoSwitchServer?: (reason: string) => boolean;
   onNotifyToast?: (msg: string) => void;
   drivingVideoLock?: boolean;
   currentSpeedKmh?: number | null;
@@ -132,6 +133,7 @@ export const MoviePlayerStage: React.FC<MoviePlayerStageProps> = ({
   onNextEpisode,
   onBeforePlay,
   onProgressSave,
+  onAutoSwitchServer,
   onNotifyToast,
   drivingVideoLock = false,
   currentSpeedKmh = null,
@@ -190,6 +192,8 @@ export const MoviePlayerStage: React.FC<MoviePlayerStageProps> = ({
   onProgressSaveRef.current = onProgressSave;
   const onNextEpisodeRef = useRef(onNextEpisode);
   onNextEpisodeRef.current = onNextEpisode;
+  const onAutoSwitchServerRef = useRef(onAutoSwitchServer);
+  onAutoSwitchServerRef.current = onAutoSwitchServer;
   const onNotifyToastRef = useRef(onNotifyToast);
   onNotifyToastRef.current = onNotifyToast;
   const resolvedEmbedOverrideRef = useRef<string>(resolvedEmbedOverride);
@@ -355,12 +359,18 @@ export const MoviePlayerStage: React.FC<MoviePlayerStageProps> = ({
       return Boolean(emb && !isCobephimEpRef(emb));
     };
 
-    const handleFatalFallback = () => {
+    const handleFatalFallback = (reason = 'Luồng chậm hoặc không tồn tại') => {
       if (cancelled) return;
       if (playerMode === 'clean' && !needsPngStrip && !isInitialK20) {
         onNotifyToastRef.current?.('⚡ Chuyển sang luồng HLS trực tiếp...');
         setPlayerMode('direct');
-      } else if (canFallbackToEmbed()) {
+        return;
+      }
+      // Ưu tiên tự động nhảy sang Server Direct HLS tốc độ cao tiếp theo trước khi rơi vào Embed bên thứ 3!
+      if (onAutoSwitchServerRef.current?.(reason)) {
+        return;
+      }
+      if (canFallbackToEmbed()) {
         onNotifyToastRef.current?.('🖥️ Chuyển sang trình phát Embed dự phòng...');
         setPlayerMode('embed');
       } else {
@@ -385,6 +395,9 @@ export const MoviePlayerStage: React.FC<MoviePlayerStageProps> = ({
           const cb = await resolveCobephimEpisode(episode.linkEmbed);
           if (cancelled) return;
           if (cb.isEncrypted4k) {
+            if (onAutoSwitchServerRef.current?.('Server 4K CoBePhim khóa riêng')) {
+              return;
+            }
             setIsBuffering(false);
             setErrorMsg(
               'Server 4K này dùng khóa mã hóa riêng của CoBePhim — vui lòng chọn server Phụ đề (KK) / Song Ngữ (VS) ở ngay bên dưới!'
@@ -438,6 +451,8 @@ export const MoviePlayerStage: React.FC<MoviePlayerStageProps> = ({
             if (picked.subtitles && picked.subtitles.length > 0) {
               loadSubtitlesAsBlobs(picked.subtitles);
             }
+          } else if (onAutoSwitchServerRef.current?.('Server Quốc tế này chưa có luồng')) {
+            return;
           } else if (episode.linkEmbed) {
             setPlayerMode('embed');
             return;
@@ -448,11 +463,14 @@ export const MoviePlayerStage: React.FC<MoviePlayerStageProps> = ({
           }
         } catch {
           if (!cancelled) {
+            if (onAutoSwitchServerRef.current?.('Không kết nối được luồng này')) {
+              return;
+            }
             if (episode.linkEmbed) {
               setPlayerMode('embed');
             } else {
               setIsBuffering(false);
-              setErrorMsg('Không kết nối được máy chủ K20 — bấm Thử lại');
+              setErrorMsg('Không kết nối được máy chủ luồng — bấm Thử lại hoặc đổi Server');
             }
           }
           return;
@@ -468,8 +486,11 @@ export const MoviePlayerStage: React.FC<MoviePlayerStageProps> = ({
           needsPngStrip = true;
           loadSubtitlesAsBlobs(resolved.subtitles);
         } catch (err) {
-          console.warn('[MoviePlayer] VSMov resolve fallback -> embed:', err);
+          console.warn('[MoviePlayer] VSMov resolve failed:', err);
           if (!cancelled) {
+            if (onAutoSwitchServerRef.current?.('Luồng VSMov không tồn tại')) {
+              return;
+            }
             setPlayerMode('embed');
           }
           return;
@@ -600,7 +621,12 @@ export const MoviePlayerStage: React.FC<MoviePlayerStageProps> = ({
         const Hls = mod.default;
         if (Hls && Hls.isSupported() && (!isIosDevice || needsPngStrip)) {
           let sourceUrl = resolvedMediaUrl;
-          if (playerMode === 'clean' && !isK20ManagedHls) {
+          if (
+            playerMode === 'clean' &&
+            !isK20ManagedHls &&
+            !needsPngStrip &&
+            !resolvedMediaUrl.startsWith('/api/movie?')
+          ) {
             try {
               const cleaned = await fetchAndCleanMovieM3u8(resolvedMediaUrl);
               if (cancelled) {
@@ -706,6 +732,25 @@ export const MoviePlayerStage: React.FC<MoviePlayerStageProps> = ({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [episode?.linkM3u8, episode?.linkEmbed, episode?.slug, playerMode, reloadNonce, k20OptionIdx]);
+
+  // Watchdog chống lag: nếu kẹt tải phân đoạn (isBuffering) liên tục > 7.5s không chạy hình -> tự động nhảy sang luồng / server tốc độ cao kế tiếp!
+  useEffect(() => {
+    if (!isBuffering || errorMsg || playerMode === 'embed') return;
+    const startPos = videoRef.current?.currentTime || 0;
+    const timer = window.setTimeout(() => {
+      const v = videoRef.current;
+      if (!v) return;
+      const progressed = Math.abs((v.currentTime || 0) - startPos) >= 0.4 && !v.paused;
+      if (progressed) return;
+      if (isK20StreamRef(episode?.linkM3u8) && k20Options.length > k20OptionIdx + 1) {
+        onNotifyToastRef.current?.('⚡ Luồng hiện tại tải chậm → Tự chuyển sang CDN nhanh hơn...');
+        setK20OptionIdx((idx) => idx + 1);
+        return;
+      }
+      onAutoSwitchServerRef.current?.('Server đang nghẽn mạng (>7.5s)');
+    }, 7500);
+    return () => window.clearTimeout(timer);
+  }, [isBuffering, errorMsg, playerMode, episode?.linkM3u8, k20Options.length, k20OptionIdx]);
 
   // Đồng bộ bật/tắt track phụ đề WebVTT trên <video>
   useEffect(() => {
@@ -1023,6 +1068,8 @@ export const MoviePlayerStage: React.FC<MoviePlayerStageProps> = ({
                 !isK20StreamRef(episode.linkM3u8)
               ) {
                 setPlayerMode('direct');
+              } else if (onAutoSwitchServerRef.current?.('Luồng không phản hồi')) {
+                return;
               } else if (safeEmbedUrl) {
                 setPlayerMode('embed');
               } else {

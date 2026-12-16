@@ -13,9 +13,12 @@ import {
   buildMovieTierServers,
   convertSrtToWebVtt,
   handleShowboxMeta,
+  isReleasedAndStreamableCinemetaMeta,
   parseAddonStreamsPayload,
   rankCandidatesForTier,
 } from '../functions/_lib/showboxSources.ts';
+import { sortServersByNote8Speed } from '../functions/_lib/movieSources.ts';
+import { sanitizeMovieSpeedTelemetry } from '../functions/_lib/sourceScanner.ts';
 import {
   buildGlobalFastFootballMatches,
   buildGlobalFastTvChannels,
@@ -207,4 +210,73 @@ test('28 Official Global FAST 24/7 Sports Channels validate cleanly for both TV 
   );
   assert.ok(fifaStreams.length >= 2);
   assert.equal(fifaStreams[0].isHls, true);
+});
+
+test('Note 8 movie CDN speed telemetry ranks fast Direct HLS servers above slow Backblaze/embed servers and filters unreleased movies', () => {
+  const nowMs = Date.UTC(2026, 11, 16);
+  // Released 2024 blockbuster passes
+  assert.equal(
+    isReleasedAndStreamableCinemetaMeta(
+      { id: 'tt15239678', releaseInfo: '2024', released: '2024-03-01T00:00:00.000Z', imdbRating: '8.4' },
+      'movie',
+      nowMs
+    ),
+    true
+  );
+  // Unreleased / missing-date / <35-day theatrical-only 2026 items are filtered out
+  assert.equal(
+    isReleasedAndStreamableCinemetaMeta(
+      { id: 'tt38973703', releaseInfo: '2026', released: null, imdbRating: '' },
+      'movie',
+      nowMs
+    ),
+    false
+  );
+  assert.equal(
+    isReleasedAndStreamableCinemetaMeta(
+      { id: 'tt99999999', releaseInfo: '2026', released: '2026-12-05T00:00:00.000Z', imdbRating: '7.9' },
+      'movie',
+      nowMs
+    ),
+    false
+  );
+
+  const telemetry = sanitizeMovieSpeedTelemetry(
+    {
+      measuredBy: 'note8-vn',
+      wanMode: 'wifi',
+      metrics: {
+        kkphim: { ok: true, apiLatencyMs: 300, streamTtfbMs: 190, throughputMbps: 9.2, speedScore: 95 },
+        vsmov: { ok: true, apiLatencyMs: 650, streamTtfbMs: 920, throughputMbps: 1.4, speedScore: 34 },
+        cobephim: { ok: true, apiLatencyMs: 500, streamTtfbMs: 210, throughputMbps: 8.5, speedScore: 92 },
+        showbox: { ok: true, apiLatencyMs: 420, streamTtfbMs: 260, throughputMbps: 8.8, speedScore: 93 },
+        nguonc: { ok: true, apiLatencyMs: 380, streamTtfbMs: 380, throughputMbps: 3.1, speedScore: 52 },
+      },
+    },
+    nowMs
+  );
+
+  assert.equal(telemetry.ranking[0], 'kkphim');
+  assert.equal(telemetry.metrics.kkphim.tier, 'fast');
+  assert.equal(telemetry.metrics.vsmov.tier, 'slow');
+
+  const unsortedServers = [
+    {
+      serverName: '🎞️ NguonC • Embed',
+      episodes: [{ name: 'Tập 1', slug: '1', linkM3u8: '', linkEmbed: 'https://embed13.streamc.xyz/embed.php?hash=abc' }],
+    },
+    {
+      serverName: '🍿 VSMov • Vietsub #1',
+      episodes: [{ name: 'Tập 1', slug: '1', linkM3u8: '', linkEmbed: 'https://v8.streamvsmov.com/video/12345' }],
+    },
+    {
+      serverName: '⚡ KKPhim • Vietsub',
+      episodes: [{ name: 'Tập 1', slug: '1', linkM3u8: 'https://a.kvp1202.com/20261215/abc/index.m3u8', linkEmbed: '' }],
+    },
+  ];
+
+  const sorted = sortServersByNote8Speed(unsortedServers, telemetry);
+  assert.equal(sorted[0].serverName, '⚡ KKPhim • Vietsub');
+  assert.equal(sorted[1].serverName, '🍿 VSMov • Vietsub #1');
+  assert.equal(sorted[2].serverName, '🎞️ NguonC • Embed');
 });
