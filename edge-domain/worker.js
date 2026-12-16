@@ -333,9 +333,11 @@ export default {
     if (incomingUrl.pathname === '/api/ai-sub') {
       return handleAiSubRequest(request, env, (p) => ctx.waitUntil(p));
     }
+    const lowerPath = incomingUrl.pathname.toLowerCase();
     if (
       incomingUrl.pathname === '/api/bmkf-update' ||
-      incomingUrl.pathname.toLowerCase() === '/downloads/bmkf-tv.apk'
+      lowerPath === '/downloads/bmkf-tv.apk' ||
+      lowerPath === '/downloads/bmk-tv-home.apk'
     ) {
       return handleBmkfOtaRequest(request, incomingUrl, env, (p) => ctx.waitUntil(p));
     }

@@ -1,7 +1,7 @@
 # HANDOFF — CarHub VF5 (`car.nguyendong.cv` / `carhub-vf5.pages.dev`)
 
 ## 1. Trạng thái hiện tại
-- **Cập nhật:** 2026-12-16 (**v10.2.0 — Bổ sung API Dịch Phụ đề Điện ảnh AI `/api/ai-sub` (`gemma-sea-lion-v4-27b-it` + Cache KV 30 ngày) & Máy chủ OTA `/api/bmkf-update` trên Cloudflare Edge**) · **Trạng thái:** Đã triển khai live trên `https://car.nguyendong.cv` (Worker `carhub-edge-domain` `91c36cda` & Cloudflare Pages `cde0a852.carhub-vf5.pages.dev`), **`10/10` nguồn trực tuyến**, kiểm thử **`18/18` Unit Tests PASS**.
+- **Cập nhật:** 2026-12-16 (**v10.2.1 — Mở rộng Máy chủ OTA Đa Ứng Dụng `/api/bmkf-update` cho cả `BMKF TV` (`/downloads/BMKF-TV.apk`) & `BMK TV Home` (`/downloads/BMK-TV-Home.apk`) + API Dịch Phụ đề AI `/api/ai-sub`**) · **Trạng thái:** Đã triển khai live trên `https://car.nguyendong.cv` (Worker `carhub-edge-domain` `80edd47f`), **`10/10` nguồn trực tuyến**, kiểm thử **`19/19` Unit Tests PASS**.
 
 ## 2. Đã hoàn thành
 - **API Dịch Phụ Đề Điện Ảnh Tiếng Việt bằng AI Toàn Cầu (`v10.2.0` — `functions/_lib/aiSubtitleTranslator.ts`, `functions/api/ai-sub.ts`, `edge-domain/worker.js`, `tests/aiSub.test.ts`):**

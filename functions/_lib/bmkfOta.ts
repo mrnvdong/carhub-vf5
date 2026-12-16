@@ -16,6 +16,7 @@ export interface BmkfOtaManifest {
 }
 
 const DEFAULT_APP_ID = 'com.bmkf.tv';
+const LAUNCHER_APP_ID = 'vn.nvdong.bmklauncher';
 const PRIMARY_ORIGIN = 'https://car.nguyendong.cv';
 const FALLBACK_ORIGIN = 'https://carhub-vf5.pages.dev';
 
@@ -63,9 +64,14 @@ export async function handleBmkfOtaRequest(
   }
 
   const isHead = request.method === 'HEAD';
-  const appId = sanitizeAppId(incomingUrl.searchParams.get('app'));
+  const lowerPath = incomingUrl.pathname.toLowerCase();
+  const isLauncherDirectDownload = lowerPath === '/downloads/bmk-tv-home.apk';
+  const isBmkfDirectDownload = lowerPath === '/downloads/bmkf-tv.apk';
+  const isDirectDownloadPath = isBmkfDirectDownload || isLauncherDirectDownload;
+  const appId = isLauncherDirectDownload
+    ? LAUNCHER_APP_ID
+    : sanitizeAppId(incomingUrl.searchParams.get('app'));
   const action = (incomingUrl.searchParams.get('action') || '').trim().toLowerCase();
-  const isDirectDownloadPath = incomingUrl.pathname.toLowerCase() === '/downloads/bmkf-tv.apk';
   const isApkDownload = action === 'apk' || isDirectDownloadPath;
   const kv = env?.CARHUB_KV;
 
@@ -135,10 +141,11 @@ export async function handleBmkfOtaRequest(
       manifest != null &&
       Number(requestedVersion) === Number(manifest.versionCode);
 
+    const filePrefix = appId === LAUNCHER_APP_ID ? 'BMK-TV-Home' : 'BMKF-TV';
     const apkHeaders: Record<string, string> = {
       ...corsHeaders,
       'Content-Type': 'application/vnd.android.package-archive',
-      'Content-Disposition': `attachment; filename="BMKF-TV-v${verName}.apk"`,
+      'Content-Disposition': `attachment; filename="${filePrefix}-v${verName}.apk"`,
       'Content-Length': String(apkBuffer.byteLength),
       'Cache-Control': isImmutableMatch
         ? 'public, max-age=31536000, immutable'
@@ -207,7 +214,10 @@ export async function handleBmkfOtaRequest(
     publishedAt: String(rawManifest.publishedAt || ''),
     apkUrl: primaryApkUrl,
     fallbackApkUrl,
-    directDownloadUrl: `${PRIMARY_ORIGIN}/downloads/BMKF-TV.apk`,
+    directDownloadUrl:
+      appId === LAUNCHER_APP_ID
+        ? `${PRIMARY_ORIGIN}/downloads/BMK-TV-Home.apk`
+        : `${PRIMARY_ORIGIN}/downloads/BMKF-TV.apk`,
   };
 
   return new Response(isHead ? null : JSON.stringify(responsePayload), {

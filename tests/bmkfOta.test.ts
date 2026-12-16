@@ -74,3 +74,45 @@ test('handleBmkfOtaRequest serves manifest JSON and binary APK download with SHA
   const dlBuf = await apkRes.arrayBuffer();
   assert.equal(dlBuf.byteLength, 2048);
 });
+
+test('handleBmkfOtaRequest isolates vn.nvdong.bmklauncher manifest and /downloads/BMK-TV-Home.apk', async () => {
+  const fakeApk = new Uint8Array(1536).fill(0x50);
+  const env = createMockEnv({
+    'ota:vn.nvdong.bmklauncher:manifest_v1': {
+      appId: 'vn.nvdong.bmklauncher',
+      versionCode: 18,
+      versionName: '2.8.0',
+      sha256: 'deadbeef0011',
+      sizeBytes: 1536,
+      forceUpdate: false,
+      releaseNotes: 'BMK TV Home OTA test',
+      publishedAt: '2026-12-16T09:45:00Z',
+    },
+    'ota:vn.nvdong.bmklauncher:apk_latest': fakeApk.buffer,
+  });
+
+  const manifestReq = new Request(
+    'https://car.nguyendong.cv/api/bmkf-update?app=vn.nvdong.bmklauncher'
+  );
+  const manifestRes = await handleBmkfOtaRequest(manifestReq, new URL(manifestReq.url), env);
+  const manifestJson = await manifestRes.json();
+  assert.equal(manifestJson.available, true);
+  assert.equal(manifestJson.appId, 'vn.nvdong.bmklauncher');
+  assert.equal(manifestJson.versionCode, 18);
+  assert.equal(
+    manifestJson.apkUrl,
+    'https://car.nguyendong.cv/api/bmkf-update?action=apk&v=18&app=vn.nvdong.bmklauncher'
+  );
+  assert.equal(
+    manifestJson.directDownloadUrl,
+    'https://car.nguyendong.cv/downloads/BMK-TV-Home.apk'
+  );
+
+  const directReq = new Request('https://car.nguyendong.cv/downloads/BMK-TV-Home.apk');
+  const directRes = await handleBmkfOtaRequest(directReq, new URL(directReq.url), env);
+  assert.equal(directRes.status, 200);
+  assert.equal(
+    directRes.headers.get('Content-Disposition'),
+    'attachment; filename="BMK-TV-Home-v2.8.0.apk"'
+  );
+});
