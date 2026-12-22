@@ -419,7 +419,8 @@ export async function handleWatchSyncRequest(
     }
 
     try {
-      const existing = (await readRecord(code, env))?.data || null;
+      const existingRecord = await readRecord(code, env);
+      const existing = existingRecord?.data || null;
       const existingHistory = Array.isArray(existing?.movieHistory) ? existing.movieHistory : [];
       const existingMovieFavs = Array.isArray(existing?.movieFavorites)
         ? existing.movieFavorites
@@ -456,9 +457,28 @@ export async function handleWatchSyncRequest(
       const deviceName =
         typeof body.deviceName === 'string' ? body.deviceName.trim().slice(0, 64) : '';
 
+      const prevSanitizedHistory = mergeWatchHistory(existingHistory, [], undefined);
+      const prevSanitizedMovieFavs = existingMovieFavs
+        .map(sanitizeWatchMovieItem)
+        .filter((x: WatchSyncMovieItem | null): x is WatchSyncMovieItem => x !== null)
+        .slice(0, 80);
+      const prevEffectiveDevice = existing?.lastWatchSyncDevice || '';
+      const nextEffectiveDevice = deviceName || prevEffectiveDevice;
+      const isNoOpSync =
+        existing !== null &&
+        !existing?.remoteCmd &&
+        nextEffectiveDevice === prevEffectiveDevice &&
+        JSON.stringify(movieHistory) === JSON.stringify(prevSanitizedHistory) &&
+        JSON.stringify(movieFavorites) === JSON.stringify(prevSanitizedMovieFavs) &&
+        JSON.stringify(tvFavorites) === JSON.stringify(existingTvFavs);
+
       // Preserve ALL CarHub VF5 Cockpit data untouched inside sync:${code}!
+      const effectiveUpdatedAt =
+        isNoOpSync && typeof existing?.updatedAt === 'string' && existing.updatedAt
+          ? existing.updatedAt
+          : updatedAt;
       const mergedRecord = {
-        updatedAt,
+        updatedAt: effectiveUpdatedAt,
         favorites: Array.isArray(existing?.favorites) ? existing.favorites : [],
         playlists: Array.isArray(existing?.playlists) ? existing.playlists : [],
         savedPlaces: Array.isArray(existing?.savedPlaces) ? existing.savedPlaces : [],
@@ -468,14 +488,12 @@ export async function handleWatchSyncRequest(
         customHazards: Array.isArray(existing?.customHazards) ? existing.customHazards : [],
         pendingNav: existing?.pendingNav || null,
         remoteCmd: null,
-        ...(deviceName
-          ? { lastWatchSyncDevice: deviceName }
-          : existing?.lastWatchSyncDevice
-            ? { lastWatchSyncDevice: existing.lastWatchSyncDevice }
-            : {}),
+        ...(nextEffectiveDevice ? { lastWatchSyncDevice: nextEffectiveDevice } : {}),
       };
 
-      const storage = await writeRecord(code, mergedRecord, env);
+      const storage = isNoOpSync
+        ? existingRecord?.storage || 'cloudflare-kv'
+        : await writeRecord(code, mergedRecord, env);
 
       return new Response(
         JSON.stringify({
@@ -484,7 +502,8 @@ export async function handleWatchSyncRequest(
           exists: true,
           code,
           storage,
-          updatedAt,
+          kvWritten: !isNoOpSync,
+          updatedAt: effectiveUpdatedAt,
           lastDevice: mergedRecord.lastWatchSyncDevice || null,
           movieHistory,
           movieFavorites,

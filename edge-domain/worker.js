@@ -102,7 +102,7 @@ async function handleSourcesEndpoint(request, incomingUrl, env, ctx) {
       });
     }
     const saved = await saveUnifiedTelemetry(env, payload);
-    if (caches?.default) {
+    if (caches?.default && (saved.kvWritten || saved.domainHeal)) {
       ctx.waitUntil(caches.default.delete(new Request(SOURCES_CACHE_KEY)).catch(() => {}));
     }
     if (
@@ -114,6 +114,7 @@ async function handleSourcesEndpoint(request, incomingUrl, env, ctx) {
     return new Response(
       JSON.stringify({
         ok: true,
+        kvWritten: saved.kvWritten,
         movieSpeed: saved.movieSpeed,
         sportSpeed: saved.sportSpeed,
         tvSpeed: saved.tvSpeed,
@@ -186,7 +187,7 @@ async function handleSourcesEndpoint(request, incomingUrl, env, ctx) {
           status: 200,
           headers: {
             ...jsonHeaders,
-            'Cache-Control': 'public, max-age=60, s-maxage=60',
+            'Cache-Control': 'public, max-age=180, s-maxage=180',
             'X-Cache': 'HIT',
           },
         });
@@ -208,7 +209,7 @@ async function handleSourcesEndpoint(request, incomingUrl, env, ctx) {
             status: 200,
             headers: {
               'Content-Type': 'application/json; charset=utf-8',
-              'Cache-Control': 'public, max-age=60, s-maxage=60',
+              'Cache-Control': 'public, max-age=180, s-maxage=180',
             },
           })
         )
@@ -220,7 +221,7 @@ async function handleSourcesEndpoint(request, incomingUrl, env, ctx) {
     status: 200,
     headers: {
       ...jsonHeaders,
-      'Cache-Control': bypass ? 'no-store' : 'public, max-age=60, s-maxage=60',
+      'Cache-Control': bypass ? 'no-store' : 'public, max-age=180, s-maxage=180',
       'X-Cache': 'MISS',
     },
   });

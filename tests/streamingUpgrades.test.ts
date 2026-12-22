@@ -20,9 +20,16 @@ import {
 import { sortServersByNote8Speed } from '../functions/_lib/movieSources.ts';
 import {
   applyResidentialDomainDiscoveries,
+  getAllStreamingTelemetry,
+  invalidateTelemetryCache,
+  MOVIE_SPEED_KV_KEY,
   sanitizeMovieSpeedTelemetry,
   sanitizeSportSpeedTelemetry,
   sanitizeTvSpeedTelemetry,
+  saveMovieSpeedTelemetry,
+  saveUnifiedTelemetry,
+  SPORT_SPEED_KV_KEY,
+  UNIFIED_TELEMETRY_KV_KEY,
 } from '../functions/_lib/sourceScanner.ts';
 import {
   buildGlobalFastFootballMatches,
@@ -680,4 +687,123 @@ test('International channels from vmttv (Quốc Tế, In The Box, Hàn · Trung 
   const cctv2Idx = asianChannels.findIndex((c) => c.id === 'cctv2');
   const cctv10Idx = asianChannels.findIndex((c) => c.id === 'cctv10');
   assert.ok(cctv2Idx >= 0 && cctv2Idx < cctv10Idx);
+});
+
+test('saveUnifiedTelemetry writes 1 single bundle KV key, skips unchanged repeats, and writes immediately on ranking/health shift', async () => {
+  invalidateTelemetryCache();
+  let kvGets = 0;
+  let kvPuts = 0;
+  const store = new Map<string, string>();
+  const env = {
+    CARHUB_KV: {
+      async get(key: string) {
+        kvGets += 1;
+        return store.get(key) ?? null;
+      },
+      async put(key: string, val: string) {
+        kvPuts += 1;
+        store.set(key, val);
+      },
+    },
+  };
+
+  const basePayload = {
+    movieSpeed: {
+      metrics: {
+        kkphim: { ok: true, apiLatencyMs: 180, streamTtfbMs: 190, throughputMbps: 18.2, speedScore: 95 },
+        cobephim: { ok: true, apiLatencyMs: 220, streamTtfbMs: 240, throughputMbps: 12.4, speedScore: 86 },
+        showbox: { ok: true, apiLatencyMs: 260, streamTtfbMs: 280, throughputMbps: 10.1, speedScore: 80 },
+      },
+    },
+    sportSpeed: {
+      metrics: {
+        cola: { ok: true, apiLatencyMs: 190, streamTtfbMs: 210, throughputMbps: 14.0, speedScore: 92 },
+        sutbong: { ok: true, apiLatencyMs: 230, streamTtfbMs: 250, throughputMbps: 11.0, speedScore: 84 },
+      },
+    },
+    tvSpeed: {
+      resolvedVmttvUrl: 'https://raw.githubusercontent.com/vuminhthanh12/vuminhthanh12/refs/heads/main/vmttv',
+      cdnMetrics: {
+        vtvdigital: { ok: true, streamTtfbMs: 140, throughputMbps: 20.0, speedScore: 96 },
+      },
+    },
+    musicSpeed: {
+      ok: true,
+      relayConnected: true,
+      bestClient: 'IOS_PRODUCER',
+      speedScore: 95,
+    },
+  };
+
+  // 1. Initial push writes ONLY 1 KV key (`streaming_telemetry_bundle:v1`) instead of 4 separate keys!
+  const first = await saveUnifiedTelemetry(env, basePayload);
+  assert.equal(first.kvWritten, true);
+  assert.equal(kvPuts, 1);
+  assert.equal(store.has(UNIFIED_TELEMETRY_KV_KEY), true);
+  assert.equal(store.has(MOVIE_SPEED_KV_KEY), false);
+
+  // 2. Subsequent repeat with minor jitter (<12 pts, same ranking & health) skips KV.put completely!
+  const jitterPayload = structuredClone(basePayload);
+  jitterPayload.movieSpeed.metrics.kkphim.speedScore = 93;
+  const second = await saveUnifiedTelemetry(env, jitterPayload);
+  assert.equal(second.kvWritten, false);
+  assert.equal(kvPuts, 1);
+
+  // 3. Cold-isolate read fetches ONLY 1 KV key for all 4 telemetry domains!
+  invalidateTelemetryCache();
+  kvGets = 0;
+  const all = await getAllStreamingTelemetry(env, false);
+  assert.equal(kvGets, 1);
+  assert.equal(all.movieSpeed.ranking[0], 'kkphim');
+  assert.equal(all.sportSpeed.ranking[0], 'cola');
+  assert.equal(all.musicSpeed.bestClient, 'IOS_PRODUCER');
+
+  // 4. Real outage / ranking flip writes immediately even within the 30-min heartbeat window!
+  const outagePayload = structuredClone(basePayload);
+  outagePayload.movieSpeed.metrics.kkphim = {
+    ok: false,
+    apiLatencyMs: 5000,
+    streamTtfbMs: 5000,
+    throughputMbps: 0,
+    speedScore: 0,
+  };
+  const third = await saveUnifiedTelemetry(env, outagePayload);
+  assert.equal(third.kvWritten, true);
+  assert.equal(kvPuts, 2);
+  assert.equal(third.movieSpeed.ranking[0], 'cobephim');
+
+  // 5. Partial movie-only save before bundle migration seeds from legacy keys without masking fresh sport telemetry!
+  invalidateTelemetryCache();
+  const legacyStore = new Map<string, string>();
+  legacyStore.set(
+    SPORT_SPEED_KV_KEY,
+    JSON.stringify({
+      version: 1,
+      measuredBy: 'note8-vn',
+      updatedAt: Date.now(),
+      metrics: {
+        gavang: { ok: true, apiLatencyMs: 140, streamTtfbMs: 150, throughputMbps: 17.0, speedScore: 98 },
+        cola: { ok: false, apiLatencyMs: 5000, streamTtfbMs: 5000, throughputMbps: 0, speedScore: 0 },
+      },
+    })
+  );
+  let legacyGets = 0;
+  const legacyEnv = {
+    CARHUB_KV: {
+      async get(k: string) {
+        legacyGets += 1;
+        return legacyStore.get(k) ?? null;
+      },
+      async put(k: string, v: string) {
+        legacyStore.set(k, v);
+      },
+    },
+  };
+  await saveMovieSpeedTelemetry(legacyEnv, basePayload.movieSpeed);
+  invalidateTelemetryCache();
+  legacyGets = 0;
+  const migrated = await getAllStreamingTelemetry(legacyEnv, true);
+  assert.equal(legacyGets, 1);
+  assert.equal(migrated.sportSpeed.measuredBy, 'note8-vn');
+  assert.equal(migrated.sportSpeed.ranking[0], 'gavang');
 });

@@ -63,6 +63,7 @@ export interface ScanResult {
 }
 
 export const SOURCE_REGISTRY_KV_KEY = 'source_domains:v1';
+export const UNIFIED_TELEMETRY_KV_KEY = 'streaming_telemetry_bundle:v1';
 export const MOVIE_SPEED_KV_KEY = 'movie_speed_telemetry:v1';
 export const SPORT_SPEED_KV_KEY = 'sport_speed_telemetry:v1';
 export const TV_SPEED_KV_KEY = 'tv_speed_telemetry:v1';
@@ -227,10 +228,118 @@ const DEFAULT_TV_CDN_LABELS: Record<BenchmarkTvCdnId, string> = {
   vmttv: 'vmttv',
 };
 
+export interface UnifiedStreamingTelemetryBundle {
+  version: 1;
+  updatedAt: number;
+  movieSpeed: MovieSpeedTelemetryDoc;
+  sportSpeed: SportSpeedTelemetryDoc;
+  tvSpeed: TvSpeedTelemetryDoc;
+  musicSpeed: MusicSpeedTelemetryDoc;
+}
+
+const TELEMETRY_MEM_CACHE_TTL_MS = 180_000;
+const TELEMETRY_MAX_AGE_MS = 4 * 3600 * 1000;
+const TELEMETRY_HEARTBEAT_KV_WRITE_MS = 30 * 60 * 1000;
+
+let memoryTelemetryBundleCache: {
+  bundle: UnifiedStreamingTelemetryBundle;
+  fromKv: boolean;
+  expiresAt: number;
+} | null = null;
+let memoryLastPersistedBundle: UnifiedStreamingTelemetryBundle | null = null;
 let memoryMovieSpeedCache: { doc: MovieSpeedTelemetryDoc; expiresAt: number } | null = null;
 let memorySportSpeedCache: { doc: SportSpeedTelemetryDoc; expiresAt: number } | null = null;
 let memoryTvSpeedCache: { doc: TvSpeedTelemetryDoc; expiresAt: number } | null = null;
 let memoryMusicSpeedCache: { doc: MusicSpeedTelemetryDoc; expiresAt: number } | null = null;
+
+export function invalidateTelemetryCache(): void {
+  memoryTelemetryBundleCache = null;
+  memoryLastPersistedBundle = null;
+  memoryMovieSpeedCache = null;
+  memorySportSpeedCache = null;
+  memoryTvSpeedCache = null;
+  memoryMusicSpeedCache = null;
+}
+
+function cacheTelemetryDocsInMemory(
+  bundle: UnifiedStreamingTelemetryBundle,
+  fromKv: boolean,
+  ttlMs = TELEMETRY_MEM_CACHE_TTL_MS,
+  now = Date.now()
+) {
+  const expiresAt = now + ttlMs;
+  memoryTelemetryBundleCache = { bundle, fromKv, expiresAt };
+  if (fromKv) {
+    memoryMovieSpeedCache = { doc: bundle.movieSpeed, expiresAt };
+    memorySportSpeedCache = { doc: bundle.sportSpeed, expiresAt };
+    memoryTvSpeedCache = { doc: bundle.tvSpeed, expiresAt };
+    memoryMusicSpeedCache = { doc: bundle.musicSpeed, expiresAt };
+  }
+}
+
+function isFreshDocTimestamp(ts: unknown, now: number): boolean {
+  const n = Number(ts);
+  return n > 0 && now - n < TELEMETRY_MAX_AGE_MS;
+}
+
+async function loadUnifiedTelemetryBundle(
+  env: any,
+  forceRefresh = false
+): Promise<{ bundle: UnifiedStreamingTelemetryBundle; fromKv: boolean }> {
+  const now = Date.now();
+  if (!forceRefresh && memoryTelemetryBundleCache && memoryTelemetryBundleCache.expiresAt > now) {
+    return {
+      bundle: memoryTelemetryBundleCache.bundle,
+      fromKv: memoryTelemetryBundleCache.fromKv,
+    };
+  }
+  const kv = env?.CARHUB_KV;
+  if (kv && typeof kv.get === 'function') {
+    try {
+      const rawBundle = await kv.get(UNIFIED_TELEMETRY_KV_KEY);
+      if (rawBundle) {
+        const parsed = JSON.parse(rawBundle);
+        const updatedAt = Number(parsed?.updatedAt) > 0 ? Number(parsed.updatedAt) : 0;
+        if (updatedAt > 0 && now - updatedAt < TELEMETRY_MAX_AGE_MS) {
+          const movieSpeed = isFreshDocTimestamp(parsed?.movieSpeed?.updatedAt ?? updatedAt, now)
+            ? sanitizeMovieSpeedTelemetry(parsed.movieSpeed, now)
+            : buildDefaultMovieSpeedTelemetry(now);
+          const sportSpeed = isFreshDocTimestamp(parsed?.sportSpeed?.updatedAt ?? updatedAt, now)
+            ? sanitizeSportSpeedTelemetry(parsed.sportSpeed, now)
+            : buildDefaultSportSpeedTelemetry(now);
+          const tvSpeed = isFreshDocTimestamp(parsed?.tvSpeed?.updatedAt ?? updatedAt, now)
+            ? sanitizeTvSpeedTelemetry(parsed.tvSpeed, now)
+            : buildDefaultTvSpeedTelemetry(now);
+          const musicSpeed = isFreshDocTimestamp(parsed?.musicSpeed?.updatedAt ?? updatedAt, now)
+            ? sanitizeMusicSpeedTelemetry(parsed.musicSpeed, now)
+            : sanitizeMusicSpeedTelemetry(null, now);
+          const bundle: UnifiedStreamingTelemetryBundle = {
+            version: 1,
+            updatedAt,
+            movieSpeed,
+            sportSpeed,
+            tvSpeed,
+            musicSpeed,
+          };
+          memoryLastPersistedBundle = bundle;
+          cacheTelemetryDocsInMemory(bundle, true, TELEMETRY_MEM_CACHE_TTL_MS, now);
+          return { bundle, fromKv: true };
+        }
+      }
+    } catch {}
+  }
+  const fallbackBundle: UnifiedStreamingTelemetryBundle = {
+    version: 1,
+    updatedAt: now,
+    movieSpeed: buildDefaultMovieSpeedTelemetry(now),
+    sportSpeed: buildDefaultSportSpeedTelemetry(now),
+    tvSpeed: buildDefaultTvSpeedTelemetry(now),
+    musicSpeed: sanitizeMusicSpeedTelemetry(null, now),
+  };
+  // Negative-cache missing bundle for 60s so 4 legacy fallback getters don't re-query the bundle key!
+  cacheTelemetryDocsInMemory(fallbackBundle, false, 60_000, now);
+  return { bundle: fallbackBundle, fromKv: false };
+}
 
 export function buildDefaultMovieSpeedTelemetry(now = Date.now()): MovieSpeedTelemetryDoc {
   const defaultScores: Record<BenchmarkMovieSourceId, number> = {
@@ -341,22 +450,25 @@ export async function getMovieSpeedTelemetry(
   if (!forceRefresh && memoryMovieSpeedCache && memoryMovieSpeedCache.expiresAt > now) {
     return memoryMovieSpeedCache.doc;
   }
+  const unified = await loadUnifiedTelemetryBundle(env, forceRefresh);
+  if (unified.fromKv) {
+    return unified.bundle.movieSpeed;
+  }
   const kv = env?.CARHUB_KV;
   if (kv && typeof kv.get === 'function') {
     try {
       const rawStr = await kv.get(MOVIE_SPEED_KV_KEY);
       if (rawStr) {
         const parsed = sanitizeMovieSpeedTelemetry(JSON.parse(rawStr), now);
-        // Honor Note 8 telemetry when fresh (< 2 hours); otherwise fall back cleanly to defaults
-        if (now - parsed.updatedAt < 2 * 3600 * 1000) {
-          memoryMovieSpeedCache = { doc: parsed, expiresAt: now + 45_000 };
+        if (now - parsed.updatedAt < TELEMETRY_MAX_AGE_MS) {
+          memoryMovieSpeedCache = { doc: parsed, expiresAt: now + TELEMETRY_MEM_CACHE_TTL_MS };
           return parsed;
         }
       }
     } catch {}
   }
-  const fallback = buildDefaultMovieSpeedTelemetry(now);
-  memoryMovieSpeedCache = { doc: fallback, expiresAt: now + 30_000 };
+  const fallback = unified.bundle.movieSpeed;
+  memoryMovieSpeedCache = { doc: fallback, expiresAt: now + 60_000 };
   return fallback;
 }
 
@@ -364,21 +476,8 @@ export async function saveMovieSpeedTelemetry(
   env: any,
   rawPayload: any
 ): Promise<MovieSpeedTelemetryDoc> {
-  const now = Date.now();
-  const movieRaw =
-    rawPayload?.movieSpeed && typeof rawPayload.movieSpeed === 'object'
-      ? rawPayload.movieSpeed
-      : rawPayload;
-  const doc = sanitizeMovieSpeedTelemetry(
-    { ...movieRaw, measuredBy: 'note8-vn', updatedAt: now },
-    now
-  );
-  memoryMovieSpeedCache = { doc, expiresAt: now + 45_000 };
-  const kv = env?.CARHUB_KV;
-  if (kv && typeof kv.put === 'function') {
-    await kv.put(MOVIE_SPEED_KV_KEY, JSON.stringify(doc));
-  }
-  return doc;
+  const saved = await saveUnifiedTelemetry(env, rawPayload);
+  return saved.movieSpeed;
 }
 
 export function buildDefaultSportSpeedTelemetry(now = Date.now()): SportSpeedTelemetryDoc {
@@ -491,21 +590,25 @@ export async function getSportSpeedTelemetry(
   if (!forceRefresh && memorySportSpeedCache && memorySportSpeedCache.expiresAt > now) {
     return memorySportSpeedCache.doc;
   }
+  const unified = await loadUnifiedTelemetryBundle(env, forceRefresh);
+  if (unified.fromKv) {
+    return unified.bundle.sportSpeed;
+  }
   const kv = env?.CARHUB_KV;
   if (kv && typeof kv.get === 'function') {
     try {
       const rawStr = await kv.get(SPORT_SPEED_KV_KEY);
       if (rawStr) {
         const parsed = sanitizeSportSpeedTelemetry(JSON.parse(rawStr), now);
-        if (now - parsed.updatedAt < 2 * 3600 * 1000) {
-          memorySportSpeedCache = { doc: parsed, expiresAt: now + 45_000 };
+        if (now - parsed.updatedAt < TELEMETRY_MAX_AGE_MS) {
+          memorySportSpeedCache = { doc: parsed, expiresAt: now + TELEMETRY_MEM_CACHE_TTL_MS };
           return parsed;
         }
       }
     } catch {}
   }
-  const fallback = buildDefaultSportSpeedTelemetry(now);
-  memorySportSpeedCache = { doc: fallback, expiresAt: now + 30_000 };
+  const fallback = unified.bundle.sportSpeed;
+  memorySportSpeedCache = { doc: fallback, expiresAt: now + 60_000 };
   return fallback;
 }
 
@@ -622,21 +725,25 @@ export async function getTvSpeedTelemetry(
   if (!forceRefresh && memoryTvSpeedCache && memoryTvSpeedCache.expiresAt > now) {
     return memoryTvSpeedCache.doc;
   }
+  const unified = await loadUnifiedTelemetryBundle(env, forceRefresh);
+  if (unified.fromKv) {
+    return unified.bundle.tvSpeed;
+  }
   const kv = env?.CARHUB_KV;
   if (kv && typeof kv.get === 'function') {
     try {
       const rawStr = await kv.get(TV_SPEED_KV_KEY);
       if (rawStr) {
         const parsed = sanitizeTvSpeedTelemetry(JSON.parse(rawStr), now);
-        if (now - parsed.updatedAt < 2 * 3600 * 1000) {
-          memoryTvSpeedCache = { doc: parsed, expiresAt: now + 45_000 };
+        if (now - parsed.updatedAt < TELEMETRY_MAX_AGE_MS) {
+          memoryTvSpeedCache = { doc: parsed, expiresAt: now + TELEMETRY_MEM_CACHE_TTL_MS };
           return parsed;
         }
       }
     } catch {}
   }
-  const fallback = buildDefaultTvSpeedTelemetry(now);
-  memoryTvSpeedCache = { doc: fallback, expiresAt: now + 30_000 };
+  const fallback = unified.bundle.tvSpeed;
+  memoryTvSpeedCache = { doc: fallback, expiresAt: now + 60_000 };
   return fallback;
 }
 
@@ -681,34 +788,50 @@ export async function getMusicSpeedTelemetry(
   if (!forceRefresh && memoryMusicSpeedCache && memoryMusicSpeedCache.expiresAt > now) {
     return memoryMusicSpeedCache.doc;
   }
+  const unified = await loadUnifiedTelemetryBundle(env, forceRefresh);
+  if (unified.fromKv) {
+    return unified.bundle.musicSpeed;
+  }
   const kv = env?.CARHUB_KV;
   if (kv && typeof kv.get === 'function') {
     try {
       const rawStr = await kv.get(MUSIC_SPEED_KV_KEY);
       if (rawStr) {
         const parsed = sanitizeMusicSpeedTelemetry(JSON.parse(rawStr), now);
-        if (now - parsed.updatedAt < 2 * 3600 * 1000) {
-          memoryMusicSpeedCache = { doc: parsed, expiresAt: now + 45_000 };
+        if (now - parsed.updatedAt < TELEMETRY_MAX_AGE_MS) {
+          memoryMusicSpeedCache = { doc: parsed, expiresAt: now + TELEMETRY_MEM_CACHE_TTL_MS };
           return parsed;
         }
       }
     } catch {}
   }
-  const fallback = sanitizeMusicSpeedTelemetry(null, now);
-  memoryMusicSpeedCache = { doc: fallback, expiresAt: now + 30_000 };
+  const fallback = unified.bundle.musicSpeed;
+  memoryMusicSpeedCache = { doc: fallback, expiresAt: now + 60_000 };
   return fallback;
 }
 
 export async function getAllStreamingTelemetry(env: any, forceRefresh = false) {
+  const unified = await loadUnifiedTelemetryBundle(env, forceRefresh);
+  if (unified.fromKv) {
+    const { movieSpeed, sportSpeed, tvSpeed, musicSpeed } = unified.bundle;
+    return { movieSpeed, sportSpeed, tvSpeed, musicSpeed };
+  }
+  if (forceRefresh) {
+    memoryMovieSpeedCache = null;
+    memorySportSpeedCache = null;
+    memoryTvSpeedCache = null;
+    memoryMusicSpeedCache = null;
+  }
   const [movieSpeed, sportSpeed, tvSpeed, musicSpeed] = await Promise.all([
-    getMovieSpeedTelemetry(env, forceRefresh),
-    getSportSpeedTelemetry(env, forceRefresh),
-    getTvSpeedTelemetry(env, forceRefresh),
-    getMusicSpeedTelemetry(env, forceRefresh),
+    getMovieSpeedTelemetry(env, false),
+    getSportSpeedTelemetry(env, false),
+    getTvSpeedTelemetry(env, false),
+    getMusicSpeedTelemetry(env, false),
   ]);
   return { movieSpeed, sportSpeed, tvSpeed, musicSpeed };
 }
-const MEMORY_CACHE_TTL_MS = 60_000;
+
+const MEMORY_CACHE_TTL_MS = 180_000;
 const HEARTBEAT_KV_WRITE_MS = 6 * 3600 * 1000;
 const SELF_HEAL_COOLDOWN_MS = 5 * 60 * 1000;
 const MAX_SUBREQUESTS_BUDGET = 40;
@@ -1786,6 +1909,22 @@ export async function applyResidentialDomainDiscoveries(
   discoveredRaw: any
 ): Promise<ScanResult | null> {
   if (!discoveredRaw || typeof discoveredRaw !== 'object') return null;
+  const cached = await getSourceRegistry(env, false);
+  const mightModify = SOURCE_SPECS.some((spec) => {
+    const d = discoveredRaw[spec.id];
+    if (!d || typeof d !== 'object' || !d.ok) return false;
+    const url =
+      typeof d.url === 'string' && isSafePublicHttpUrl(d.url) ? d.url.trim().replace(/\/+$/, '') : '';
+    if (!url) return false;
+    const cur = cached.sources[spec.id];
+    const apiUrl =
+      typeof d.apiUrl === 'string' && isSafePublicHttpUrl(d.apiUrl)
+        ? d.apiUrl.trim().replace(/\/+$/, '')
+        : cur.apiUrl;
+    return url !== cur.url || apiUrl !== cur.apiUrl || !cur.healthy;
+  });
+  if (!mightModify) return null;
+
   const prev = await getSourceRegistry(env, true);
   const nextSources: Record<ManagedSourceId, SourceEntry> = { ...prev.sources };
   const changed: DomainChangeEvent[] = [];
@@ -1878,50 +2017,161 @@ export async function applyResidentialDomainDiscoveries(
   };
 }
 
+function buildTelemetryStructuralSignature(b: UnifiedStreamingTelemetryBundle): string {
+  const movieSig = BENCHMARK_MOVIE_SOURCE_IDS.map((id) => {
+    const m = b.movieSpeed.metrics[id];
+    return `${id}:${m?.ok ? 1 : 0}:${m?.tier || 'x'}`;
+  }).join(',');
+  const sportSig = BENCHMARK_SPORT_SOURCE_IDS.map((id) => {
+    const m = b.sportSpeed.metrics[id];
+    return `${id}:${m?.ok ? 1 : 0}:${m?.tier || 'x'}`;
+  }).join(',');
+  const tvSig = BENCHMARK_TV_CDN_IDS.map((id) => {
+    const m = b.tvSpeed.cdnMetrics[id];
+    return `${id}:${m?.ok ? 1 : 0}:${m?.tier || 'x'}`;
+  }).join(',');
+  return [
+    b.movieSpeed.ranking.slice(0, 3).join('>'),
+    movieSig,
+    b.sportSpeed.ranking.slice(0, 3).join('>'),
+    sportSig,
+    b.tvSpeed.ranking.slice(0, 3).join('>'),
+    tvSig,
+    b.tvSpeed.resolvedVmttvUrl || '',
+    `${b.musicSpeed.ok ? 1 : 0}:${b.musicSpeed.relayConnected ? 1 : 0}:${b.musicSpeed.bestClient}`,
+  ].join('|');
+}
+
+function hasLargeTopScoreDrift(
+  prev: UnifiedStreamingTelemetryBundle,
+  next: UnifiedStreamingTelemetryBundle
+): boolean {
+  for (const id of BENCHMARK_MOVIE_SOURCE_IDS) {
+    const a = prev.movieSpeed.metrics[id]?.speedScore ?? 0;
+    const b = next.movieSpeed.metrics[id]?.speedScore ?? 0;
+    if (Math.abs(a - b) >= 12) return true;
+  }
+  for (const id of BENCHMARK_SPORT_SOURCE_IDS) {
+    const a = prev.sportSpeed.metrics[id]?.speedScore ?? 0;
+    const b = next.sportSpeed.metrics[id]?.speedScore ?? 0;
+    if (Math.abs(a - b) >= 12) return true;
+  }
+  return false;
+}
+
 export async function saveUnifiedTelemetry(env: any, rawPayload: any) {
   const now = Date.now();
   const kv = env?.CARHUB_KV;
-  const movieSpeed = await saveMovieSpeedTelemetry(env, rawPayload);
+  const hasFullFourDomains = Boolean(
+    rawPayload?.sportSpeed &&
+      typeof rawPayload.sportSpeed === 'object' &&
+      rawPayload?.tvSpeed &&
+      typeof rawPayload.tvSpeed === 'object' &&
+      rawPayload?.musicSpeed &&
+      typeof rawPayload.musicSpeed === 'object'
+  );
+  // For partial payloads, refresh from KV (and seed from legacy keys if bundle not migrated yet)
+  // so partial updates never clobber or mask fresh legacy domain telemetry!
+  const existing = await loadUnifiedTelemetryBundle(env, !hasFullFourDomains);
+  let prevBundle = existing.bundle;
+  if (!existing.fromKv && !hasFullFourDomains) {
+    const seeded = await getAllStreamingTelemetry(env, true);
+    prevBundle = {
+      version: 1,
+      updatedAt: now,
+      ...seeded,
+    };
+  }
+  const persistedBaseline = memoryLastPersistedBundle || prevBundle;
 
-  let sportSpeed: SportSpeedTelemetryDoc | undefined;
-  if (rawPayload?.sportSpeed && typeof rawPayload.sportSpeed === 'object') {
-    sportSpeed = sanitizeSportSpeedTelemetry(
-      { ...rawPayload.sportSpeed, measuredBy: 'note8-vn', updatedAt: now },
-      now
-    );
-    memorySportSpeedCache = { doc: sportSpeed, expiresAt: now + 45_000 };
-    if (kv && typeof kv.put === 'function') {
-      await kv.put(SPORT_SPEED_KV_KEY, JSON.stringify(sportSpeed));
-    }
+  const movieRaw =
+    rawPayload?.movieSpeed && typeof rawPayload.movieSpeed === 'object'
+      ? rawPayload.movieSpeed
+      : rawPayload;
+  const movieSpeed = sanitizeMovieSpeedTelemetry(
+    { ...movieRaw, measuredBy: 'note8-vn', updatedAt: now },
+    now
+  );
+
+  const sportSpeed =
+    rawPayload?.sportSpeed && typeof rawPayload.sportSpeed === 'object'
+      ? sanitizeSportSpeedTelemetry(
+          { ...rawPayload.sportSpeed, measuredBy: 'note8-vn', updatedAt: now },
+          now
+        )
+      : isFreshDocTimestamp(prevBundle.sportSpeed?.updatedAt, now)
+      ? prevBundle.sportSpeed
+      : buildDefaultSportSpeedTelemetry(now);
+
+  const tvSpeed =
+    rawPayload?.tvSpeed && typeof rawPayload.tvSpeed === 'object'
+      ? sanitizeTvSpeedTelemetry(
+          { ...rawPayload.tvSpeed, measuredBy: 'note8-vn', updatedAt: now },
+          now
+        )
+      : isFreshDocTimestamp(prevBundle.tvSpeed?.updatedAt, now)
+      ? prevBundle.tvSpeed
+      : buildDefaultTvSpeedTelemetry(now);
+
+  const musicSpeed =
+    rawPayload?.musicSpeed && typeof rawPayload.musicSpeed === 'object'
+      ? sanitizeMusicSpeedTelemetry({ ...rawPayload.musicSpeed, updatedAt: now }, now)
+      : isFreshDocTimestamp(prevBundle.musicSpeed?.updatedAt, now)
+      ? prevBundle.musicSpeed
+      : sanitizeMusicSpeedTelemetry(null, now);
+
+  const nextBundle: UnifiedStreamingTelemetryBundle = {
+    version: 1,
+    updatedAt: now,
+    movieSpeed,
+    sportSpeed,
+    tvSpeed,
+    musicSpeed,
+  };
+
+  const forceWrite = Boolean(rawPayload?.forceWrite);
+  const structuralChanged =
+    !existing.fromKv ||
+    buildTelemetryStructuralSignature(persistedBaseline) !==
+      buildTelemetryStructuralSignature(nextBundle) ||
+    hasLargeTopScoreDrift(persistedBaseline, nextBundle);
+  const heartbeatDue =
+    !existing.fromKv || now - persistedBaseline.updatedAt >= TELEMETRY_HEARTBEAT_KV_WRITE_MS;
+  const shouldWriteKv = forceWrite || structuralChanged || heartbeatDue;
+
+  let kvWritten = false;
+  if (shouldWriteKv && kv && typeof kv.put === 'function') {
+    // Single atomic KV write (1 operation instead of 4 separate KV.put calls!)
+    await kv.put(UNIFIED_TELEMETRY_KV_KEY, JSON.stringify(nextBundle));
+    memoryLastPersistedBundle = nextBundle;
+    kvWritten = true;
   }
 
-  let tvSpeed: TvSpeedTelemetryDoc | undefined;
-  if (rawPayload?.tvSpeed && typeof rawPayload.tvSpeed === 'object') {
-    tvSpeed = sanitizeTvSpeedTelemetry(
-      { ...rawPayload.tvSpeed, measuredBy: 'note8-vn', updatedAt: now },
-      now
-    );
-    memoryTvSpeedCache = { doc: tvSpeed, expiresAt: now + 45_000 };
-    if (kv && typeof kv.put === 'function') {
-      await kv.put(TV_SPEED_KV_KEY, JSON.stringify(tvSpeed));
-    }
-  }
-
-  let musicSpeed: MusicSpeedTelemetryDoc | undefined;
-  if (rawPayload?.musicSpeed && typeof rawPayload.musicSpeed === 'object') {
-    musicSpeed = sanitizeMusicSpeedTelemetry({ ...rawPayload.musicSpeed, updatedAt: now }, now);
-    memoryMusicSpeedCache = { doc: musicSpeed, expiresAt: now + 45_000 };
-    if (kv && typeof kv.put === 'function') {
-      await kv.put(MUSIC_SPEED_KV_KEY, JSON.stringify(musicSpeed));
-    }
-  }
+  cacheTelemetryDocsInMemory(
+    kvWritten
+      ? nextBundle
+      : {
+          ...nextBundle,
+          updatedAt: existing.fromKv ? persistedBaseline.updatedAt : now,
+        },
+    existing.fromKv || kvWritten,
+    TELEMETRY_MEM_CACHE_TTL_MS,
+    now
+  );
 
   let domainHeal: ScanResult | null = null;
   if (rawPayload?.discoveredDomains && typeof rawPayload.discoveredDomains === 'object') {
     domainHeal = await applyResidentialDomainDiscoveries(env, rawPayload.discoveredDomains);
   }
 
-  return { movieSpeed, sportSpeed, tvSpeed, musicSpeed, domainHeal };
+  return {
+    movieSpeed,
+    sportSpeed: rawPayload?.sportSpeed ? sportSpeed : undefined,
+    tvSpeed: rawPayload?.tvSpeed ? tvSpeed : undefined,
+    musicSpeed: rawPayload?.musicSpeed ? musicSpeed : undefined,
+    domainHeal,
+    kvWritten,
+  };
 }
 
 export function getPublicRegistryView(

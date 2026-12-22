@@ -188,4 +188,29 @@ test('POST /api/watch-sync supports replaceMovieFavorites and removedHistoryKeys
   assert.equal(body.movieFavorites.length, 1);
   assert.equal(body.movieFavorites[0].slug, 'b');
   assert.deepEqual(body.tvFavorites, ['htv7']);
+
+  // Repeating an identical two-way sync POST must skip redundant KV.put (`kvWritten: false`)!
+  let putCount = 0;
+  const origPut = env.CARHUB_KV.put;
+  env.CARHUB_KV.put = async (k: string, v: string) => {
+    putCount += 1;
+    return origPut(k, v);
+  };
+  const noOpReq = new Request('https://car.nguyendong.cv/api/watch-sync', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      code: '112233',
+      movieHistory: [
+        { slug: 'b', source: 'showbox', name: 'B', currentTime: 200, duration: 500, updatedAt: 20 },
+      ],
+      movieFavorites: [{ slug: 'b', source: 'showbox', name: 'B' }],
+      tvFavorites: ['htv7'],
+    }),
+  });
+  const noOpRes = await handleWatchSyncRequest(noOpReq, new URL(noOpReq.url), env);
+  const noOpBody = await noOpRes.json();
+  assert.equal(noOpBody.ok, true);
+  assert.equal(noOpBody.kvWritten, false);
+  assert.equal(putCount, 0);
 });
