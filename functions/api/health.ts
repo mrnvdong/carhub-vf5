@@ -7,12 +7,21 @@ import { FREE_GLOBAL_SPORTS_CHANNELS } from '../_lib/freeGlobalSports';
 const UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-async function pingUpstream(name: string, url: string, timeoutMs = 4500) {
+async function pingUpstream(
+  name: string,
+  url: string,
+  timeoutMs = 4500,
+  extraHeaders?: Record<string, string>
+) {
   const t0 = Date.now();
   try {
     const res = await fetch(url, {
       method: 'GET',
-      headers: { 'User-Agent': UA, Accept: 'application/json, text/html, */*' },
+      headers: {
+        'User-Agent': UA,
+        Accept: 'application/json, text/html, */*',
+        ...(extraHeaders || {}),
+      },
       signal: AbortSignal.timeout(timeoutMs),
     });
     try {
@@ -68,11 +77,16 @@ export async function onRequestGet(context: any) {
     pingUpstream('kkphim', `${s.kkphim.apiUrl.replace(/\/+$/, '')}/danh-sach/phim-moi-cap-nhat-v3?page=1`),
     pingUpstream('vsmov', `${s.vsmov.apiUrl.replace(/\/+$/, '')}/danh-sach/phim-moi-cap-nhat?page=1`),
     pingUpstream('cobephim', `${s.cobephim.webUrl.replace(/\/+$/, '')}/`),
-    pingUpstream('nguonc', `${s.nguonc.apiUrl.replace(/\/+$/, '')}/films/phim-moi-cap-nhat?page=1`),
+    pingUpstream('nguonc', `${s.nguonc.apiUrl.replace(/\/+$/, '')}/films/phim-moi-cap-nhat?page=1`, 4500, {
+      Referer: `${(s.nguonc.webUrl || 'https://phim.nguonc.com').replace(/\/+$/, '')}/`,
+    }),
     pingUpstream('showbox-4k', 'https://v3-cinemeta.strem.io/catalog/movie/top.json'),
     pingUpstream('baomoi', 'https://baomoi.com/'),
     pingUpstream('colatv', `${colaApi}/api/matches`),
-    pingUpstream('xoiche', `${xoicheApi}/api/matches/?status=live&page_size=1`),
+    pingUpstream('xoiche', `${xoicheApi}/api/matches/?status=live&page_size=1`, 4500, {
+      Referer: `${xoicheApi}/`,
+      Origin: xoicheApi,
+    }),
     pingUpstream('sutbong', sutbongApi),
     pingUpstream(
       'fast-sports',

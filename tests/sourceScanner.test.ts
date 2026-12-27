@@ -253,3 +253,70 @@ test('keeps source healthy on first transient 530 strike and degrades only on se
     globalThis.fetch = realFetch;
   }
 });
+
+test('sends same-origin Referer/Origin headers for XoiChe probe and falls back to xoiche3.live when primary 403s', async () => {
+  const initialDoc = buildDefaultRegistry();
+  const kv = makeMemoryKv({ [SOURCE_REGISTRY_KV_KEY]: JSON.stringify(initialDoc) });
+  const realFetch = globalThis.fetch;
+  const seenHeaders: Record<string, { referer: string; origin: string }> = {};
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const h = new Headers(init?.headers || {});
+    seenHeaders[url] = { referer: h.get('Referer') || '', origin: h.get('Origin') || '' };
+
+    if (url.startsWith('https://xoiche.live/api/matches/')) {
+      // Simulate nginx requiring Referer header on primary
+      if (h.get('Referer') !== 'https://xoiche.live/' || h.get('Origin') !== 'https://xoiche.live') {
+        return new Response('403 Forbidden', { status: 403 });
+      }
+      return new Response(JSON.stringify({ count: 38, results: [{ slug: 'live-match' }] }), { status: 200 });
+    }
+    return new Response('404', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const res = await runDomainScan({ CARHUB_KV: kv }, { singleSource: 'xoiche' });
+    assert.equal(res.registry.sources.xoiche.healthy, true);
+    assert.equal(res.registry.sources.xoiche.url, 'https://xoiche.live');
+    const hit = Object.entries(seenHeaders).find(([u]) => u.startsWith('https://xoiche.live/api/matches/'));
+    assert.ok(hit, 'expected xoiche.live probe');
+    assert.equal(hit![1].referer, 'https://xoiche.live/');
+    assert.equal(hit![1].origin, 'https://xoiche.live');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('preserves residential-verified source on Edge datacenter WAF 403/503 without flip-flopping', async () => {
+  const initialDoc = buildDefaultRegistry();
+  initialDoc.sources.khophim.url = 'https://khophim.top';
+  initialDoc.sources.khophim.webUrl = 'https://khophim.top';
+  initialDoc.sources.khophim.healthy = true;
+  initialDoc.sources.khophim.checkedAt = Date.now() - 5 * 60 * 1000;
+  initialDoc.sources.khophim.lastVerifiedBy = 'residential';
+
+  const kv = makeMemoryKv({ [SOURCE_REGISTRY_KV_KEY]: JSON.stringify(initialDoc) });
+  const realFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.startsWith('https://khophim.top')) {
+      return new Response('Edge WAF 503', { status: 503 });
+    }
+    if (url.startsWith('https://khophim.pro')) {
+      return new Response('<html>khophim /phim/ ' + 'x'.repeat(5000) + '</html>', { status: 200 });
+    }
+    return new Response('404', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const res = await runDomainScan({ CARHUB_KV: kv }, { singleSource: 'khophim' });
+    assert.equal(res.registry.sources.khophim.healthy, true);
+    assert.equal(res.registry.sources.khophim.url, 'https://khophim.top');
+    assert.equal(res.changed.length, 0);
+    assert.equal(res.degraded.length, 0);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

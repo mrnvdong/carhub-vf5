@@ -1284,20 +1284,45 @@ async function handleMovieRequest(
       }
 
       // Kiểm tra nhanh master.m3u8 có thực sự tồn tại trên CDN VSMov hay đã bị xóa ("Luồng không tồn tại")
+      // Lưu ý: CDN v3.streamvsmov.com thường bỏ qua Range và trả đủ playlist 100KB+ (HTTP 200),
+      // nên chỉ đọc lát đầu <= 2048 byte rồi hủy stream ngay thay vì dùng readTextLimited(4096) gây lỗi 413 giả!
       const { response: checkM3u8 } = await safeFetchExternal(
         m3u8Url,
         {
           method: 'GET',
-          headers: { 'User-Agent': UA, Referer: 'https://vsmov.com/', Range: 'bytes=0-255' },
-          signal: AbortSignal.timeout(2200),
+          headers: { 'User-Agent': UA, Referer: `${baseUrl}/`, Range: 'bytes=0-255' },
+          signal: AbortSignal.timeout(3000),
         },
         2
       );
-      const m3u8Head = await readTextLimited(checkM3u8, 4096);
       if (!checkM3u8.ok && checkM3u8.status !== 206) {
+        try {
+          await checkM3u8.body?.cancel();
+        } catch {}
         throw new Error(`Luồng VSMov không tồn tại (HTTP ${checkM3u8.status})`);
       }
-      if (!m3u8Head.ok || !m3u8Head.text.includes('#EXTM3U')) {
+      let headText = '';
+      if (checkM3u8.body) {
+        const reader = checkM3u8.body.getReader();
+        const decoder = new TextDecoder();
+        let readBytes = 0;
+        try {
+          while (readBytes < 2048) {
+            const { done, value } = await reader.read();
+            if (done || !value) break;
+            const take = Math.min(value.byteLength, 2048 - readBytes);
+            headText += decoder.decode(value.subarray(0, take), { stream: true });
+            readBytes += take;
+            if (headText.includes('#EXTM3U')) break;
+          }
+          headText += decoder.decode();
+        } finally {
+          try {
+            await reader.cancel();
+          } catch {}
+        }
+      }
+      if (!headText.includes('#EXTM3U')) {
         throw new Error('Luồng VSMov không tồn tại hoặc đã bị gỡ');
       }
 

@@ -32,6 +32,7 @@ export interface SourceEntry {
   altUrls?: string[];
   lastError?: string;
   consecutiveFailures?: number;
+  lastVerifiedBy?: 'edge' | 'residential';
 }
 
 export interface DomainChangeEvent {
@@ -1086,7 +1087,7 @@ const SOURCE_SPECS: SourceCandidateSpec[] = [
     defaultWebUrl: 'https://phim.nguonc.com',
     defaultApiUrl: 'https://phim.nguonc.com/api',
     probePath: '/films/phim-moi-cap-nhat?page=1',
-    acceptHeader: 'application/json',
+    acceptHeader: 'application/json, text/html, */*',
     candidates: [
       'https://phim.nguonc.com/api',
       'https://nguonc.com/api',
@@ -1126,8 +1127,8 @@ const SOURCE_SPECS: SourceCandidateSpec[] = [
       'https://khophim.rest',
       'https://khophim.club',
       'https://khophim.vip',
-      'https://khophim.pro',
       'https://khophim.live',
+      'https://khophim.pro',
     ],
     hintRegex: /^khophim[a-z0-9-]*\.[a-z]{2,10}$/i,
     verify: (text, finalUrl) => {
@@ -1188,8 +1189,17 @@ const SOURCE_SPECS: SourceCandidateSpec[] = [
     acceptHeader: 'application/json',
     candidates: [
       'https://xoiche.live',
+      'https://xoiche3.live',
+      'https://xoiche1.live',
+      'https://xoiche2.live',
       'https://xoiche.tv',
+      'https://xoiche.xyz',
+      'https://xoiche.fit',
+      'https://xoiche.ink',
+      'https://xoiche.online',
+      'https://xoiche.us',
       'https://xoiche.net',
+      'https://xoiche.org',
       'https://xoiche.club',
       'https://xoiche.com',
       'https://xoiche.co',
@@ -1197,6 +1207,7 @@ const SOURCE_SPECS: SourceCandidateSpec[] = [
       'https://xoiche.pro',
       'https://xoiche.rest',
     ],
+    hintRegex: /^xoiche[a-z0-9-]*\.[a-z]{2,10}$/i,
     verify: (text, finalUrl) => {
       try {
         const json = JSON.parse(text);
@@ -1388,6 +1399,9 @@ export function mergeRegistryWithDefaults(raw: unknown): SourceRegistryDoc {
         ...(typeof saved.consecutiveFailures === 'number' && saved.consecutiveFailures > 0
           ? { consecutiveFailures: Math.floor(saved.consecutiveFailures) }
           : {}),
+        ...(saved.lastVerifiedBy === 'edge' || saved.lastVerifiedBy === 'residential'
+          ? { lastVerifiedBy: saved.lastVerifiedBy }
+          : {}),
       };
     }
   }
@@ -1534,13 +1548,20 @@ async function probeSourceCandidateOnce(
         };
       }
       budget.used += 1;
+      const targetOrigin = normalizeOriginUrl(targetUrl);
+      const probeHeaders: Record<string, string> = {
+        'User-Agent': PROBE_UA,
+        Accept: spec.acceptHeader,
+        'Accept-Language': 'vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7',
+      };
+      if (targetOrigin) {
+        probeHeaders.Referer = `${targetOrigin}/`;
+        probeHeaders.Origin = targetOrigin;
+      }
       const { response, finalUrl } = await safeFetchExternal(
         targetUrl,
         {
-          headers: {
-            'User-Agent': PROBE_UA,
-            Accept: spec.acceptHeader,
-          },
+          headers: probeHeaders,
           signal: AbortSignal.timeout(timeoutMs),
         },
         4
@@ -1733,6 +1754,29 @@ export async function runDomainScan(
   const degraded: ManagedSourceId[] = [];
   let structuralDiff = false;
 
+  // Read cached/KV Vietnam residential Note 8 telemetry (0 extra KV reads when warm) so
+  // Cloudflare datacenter WAF 403/503 blips don't flap or overwrite freshly verified VN sources.
+  const RESIDENTIAL_WAF_GRACE_MS = 60 * 60 * 1000;
+  let residentialOkIds = new Set<string>();
+  try {
+    const tel = await loadUnifiedTelemetryBundle(env, false);
+    const nowTel = Date.now();
+    if (tel.fromKv) {
+      const mMetrics = tel.bundle.movieSpeed?.metrics || {};
+      for (const [k, m] of Object.entries(mMetrics)) {
+        if (m && m.ok && nowTel - (Number(m.checkedAt) || tel.bundle.movieSpeed.updatedAt || 0) < RESIDENTIAL_WAF_GRACE_MS) {
+          residentialOkIds.add(k);
+        }
+      }
+      const sMetrics = tel.bundle.sportSpeed?.metrics || {};
+      for (const [k, m] of Object.entries(sMetrics)) {
+        if (m && m.ok && nowTel - (Number(m.checkedAt) || tel.bundle.sportSpeed.updatedAt || 0) < RESIDENTIAL_WAF_GRACE_MS) {
+          residentialOkIds.add(k);
+        }
+      }
+    }
+  } catch {}
+
   // Phase 1: Check all primary endpoints in parallel (with 1 lightweight retry for transient 530/5xx edge blips)
   const primaryOutcomes = await Promise.all(
     targetSpecs.map(async (spec) => {
@@ -1744,8 +1788,17 @@ export async function runDomainScan(
 
   // Phase 2: For any failed primary, walk ordered backup/candidate mirrors inside remaining budget
   for (const { spec, current, res } of primaryOutcomes) {
+    const isEdgeWafStatus = res.status === 403 || res.status === 503 || (res.status >= 520 && res.status <= 530);
+    const recentlyVerifiedResidential =
+      !options.forceWrite &&
+      current.healthy &&
+      isEdgeWafStatus &&
+      (residentialOkIds.has(spec.id) ||
+        (current.lastVerifiedBy === 'residential' &&
+          startedAt - (current.checkedAt || 0) < RESIDENTIAL_WAF_GRACE_MS));
+
     let best = res;
-    if (!best.ok) {
+    if (!best.ok && !recentlyVerifiedResidential) {
       const candidates = buildOrderedCandidateQueue(spec, current).slice(1);
       for (let i = 0; i < candidates.length && budget.used < budget.limit; i += 2) {
         const batch = candidates.slice(i, i + 2);
@@ -1761,6 +1814,17 @@ export async function runDomainScan(
     }
 
     const now = Date.now();
+    if (!best.ok && recentlyVerifiedResidential) {
+      // Edge POP hit datacenter WAF 403/503 while Note 8 VN residential fiber verified this exact URL live.
+      // Keep current entry healthy & avoid unnecessary mirror flip-flop or KV write burn.
+      nextSources[spec.id] = {
+        ...current,
+        healthy: true,
+        lastError: undefined,
+        consecutiveFailures: 0,
+      };
+      continue;
+    }
     if (best.ok && best.url) {
       const mergedAlts = Array.from(
         new Set([...(best.altUrls || []), ...(current.altUrls || [])])
@@ -1801,6 +1865,7 @@ export async function runDomainScan(
         latencyMs: best.latencyMs,
         checkedAt: now,
         altUrls: mergedAlts,
+        lastVerifiedBy: 'edge',
       };
     } else {
       const nextFailures = (current.consecutiveFailures || 0) + 1;
@@ -1921,7 +1986,13 @@ export async function applyResidentialDomainDiscoveries(
       typeof d.apiUrl === 'string' && isSafePublicHttpUrl(d.apiUrl)
         ? d.apiUrl.trim().replace(/\/+$/, '')
         : cur.apiUrl;
-    return url !== cur.url || apiUrl !== cur.apiUrl || !cur.healthy;
+    return (
+      url !== cur.url ||
+      apiUrl !== cur.apiUrl ||
+      !cur.healthy ||
+      (cur.consecutiveFailures || 0) > 0 ||
+      (cur.status !== 200 && cur.status !== 0)
+    );
   });
   if (!mightModify) return null;
 
@@ -1955,7 +2026,8 @@ export async function applyResidentialDomainDiscoveries(
     const urlChanged = url !== cur.url;
     const apiChanged = apiUrl !== cur.apiUrl;
     const wasUnhealthy = !cur.healthy;
-    if (urlChanged || apiChanged || wasUnhealthy) {
+    const hadStaleEdgeError = (cur.consecutiveFailures || 0) > 0 || (cur.status !== 200 && cur.status !== 0);
+    if (urlChanged || apiChanged || wasUnhealthy || hadStaleEdgeError) {
       if (urlChanged || apiChanged) {
         changed.push({
           id: spec.id,
@@ -1980,6 +2052,7 @@ export async function applyResidentialDomainDiscoveries(
         altUrls: Array.from(new Set([...altUrls, ...(cur.altUrls || [])])).slice(0, 6),
         consecutiveFailures: 0,
         lastError: undefined,
+        lastVerifiedBy: 'residential',
       };
       modified = true;
     }
