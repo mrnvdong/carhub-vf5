@@ -10,12 +10,13 @@ export const FOOTBALL_SOURCES: Array<{
   label: string;
   shortLabel: string;
 }> = [
-  { id: 'all', label: 'Tất cả 6 nguồn', shortLabel: 'Tất cả' },
+  { id: 'all', label: 'Tất cả 7 nguồn', shortLabel: 'Tất cả' },
   { id: 'cola', label: 'Cola TV', shortLabel: 'Cola TV' },
   { id: 'xoiche', label: 'Xôi Chè', shortLabel: 'Xôi Chè' },
   { id: 'gavang', label: 'Gà Vàng', shortLabel: 'Gà Vàng' },
   { id: 'xoilac', label: 'Xôi Lạc', shortLabel: 'Xôi Lạc' },
   { id: 'sutbong', label: 'Sút Bóng', shortLabel: 'Sút Bóng' },
+  { id: 'sportxz', label: 'SportXZ HD', shortLabel: 'SportXZ' },
   { id: 'fast', label: 'Quốc tế FAST', shortLabel: 'FAST 24/7' },
 ];
 
@@ -143,6 +144,11 @@ export function getFootballSourceBadge(source: FootballSourceId, isLight: boolea
     return isLight
       ? 'bg-orange-50 border-orange-300 text-orange-800'
       : 'bg-orange-500/20 border-orange-400/40 text-orange-200';
+  }
+  if (source === 'sportxz') {
+    return isLight
+      ? 'bg-teal-50 border-teal-300 text-teal-800'
+      : 'bg-teal-500/20 border-teal-400/40 text-teal-200';
   }
   if (source === 'fast') {
     return isLight

@@ -118,6 +118,11 @@ test('runDomainScan skips parked bait domains, promotes valid mirror, and avoids
     if (url.startsWith('https://biz.vnres.co/api/live/livingRoom')) {
       return new Response(JSON.stringify([]), { status: 200 });
     }
+    if (url.startsWith('https://sportxz.fun/api/events')) {
+      return new Response(JSON.stringify({ event_count: 1, events: [{ id: 1, title: 'Arsenal vs Chelsea' }] }), {
+        status: 200,
+      });
+    }
     return new Response('not found', { status: 404 });
   };
 
@@ -136,8 +141,8 @@ test('runDomainScan skips parked bait domains, promotes valid mirror, and avoids
     assert.equal(first.registry.sources.gavang.altUrls?.includes('https://gavang88.com'), true);
 
     const view = getPublicRegistryView(first.registry);
-    assert.equal(view.totalCount, 10);
-    assert.equal(view.healthyCount, 10);
+    assert.equal(view.totalCount, 11);
+    assert.equal(view.healthyCount, 11);
 
     // Second immediate identical scan should skip KV.put cleanly
     const second = await runDomainScan(env);
@@ -316,6 +321,39 @@ test('preserves residential-verified source on Edge datacenter WAF 403/503 witho
     assert.equal(res.registry.sources.khophim.url, 'https://khophim.top');
     assert.equal(res.changed.length, 0);
     assert.equal(res.degraded.length, 0);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('verifies SportXZ JSON events schema and fails over cleanly from sportxz.fun to sportxz.bond', async () => {
+  const initialDoc = buildDefaultRegistry();
+  const kv = makeMemoryKv({ [SOURCE_REGISTRY_KV_KEY]: JSON.stringify(initialDoc) });
+  const realFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.startsWith('https://sportxz.fun/api/events')) {
+      return new Response('upstream offline', { status: 522 });
+    }
+    if (url.startsWith('https://sportxz.bond/api/events')) {
+      return new Response(
+        JSON.stringify({ events: { events: [{ id: 16168, title: 'Coventry City vs Chelsea' }] } }),
+        { status: 200 }
+      );
+    }
+    return new Response('404', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const res = await runDomainScan({ CARHUB_KV: kv }, { singleSource: 'sportxz' });
+    assert.equal(res.registry.sources.sportxz.healthy, true);
+    assert.equal(res.registry.sources.sportxz.url, 'https://sportxz.bond');
+    assert.equal(res.registry.sources.sportxz.apiUrl, 'https://sportxz.bond');
+    assert.equal(
+      res.changed.some((c) => c.id === 'sportxz' && c.to === 'https://sportxz.bond'),
+      true
+    );
   } finally {
     globalThis.fetch = realFetch;
   }

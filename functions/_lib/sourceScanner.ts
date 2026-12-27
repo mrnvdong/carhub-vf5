@@ -16,7 +16,8 @@ export type ManagedSourceId =
   | 'xoiche'
   | 'gavang'
   | 'xoilac'
-  | 'sutbong';
+  | 'sutbong'
+  | 'sportxz';
 
 export interface SourceEntry {
   id: ManagedSourceId;
@@ -71,7 +72,14 @@ export const TV_SPEED_KV_KEY = 'tv_speed_telemetry:v1';
 export const MUSIC_SPEED_KV_KEY = 'music_speed_telemetry:v1';
 
 export type BenchmarkMovieSourceId = 'kkphim' | 'vsmov' | 'cobephim' | 'nguonc' | 'showbox';
-export type BenchmarkSportSourceId = 'cola' | 'xoiche' | 'gavang' | 'sutbong' | 'xoilac' | 'fast';
+export type BenchmarkSportSourceId =
+  | 'cola'
+  | 'xoiche'
+  | 'gavang'
+  | 'sutbong'
+  | 'xoilac'
+  | 'sportxz'
+  | 'fast';
 export type BenchmarkTvCdnId =
   | 'vtvdigital'
   | 'dethich'
@@ -95,6 +103,7 @@ export const BENCHMARK_SPORT_SOURCE_IDS: BenchmarkSportSourceId[] = [
   'cola',
   'sutbong',
   'xoiche',
+  'sportxz',
   'gavang',
   'xoilac',
   'fast',
@@ -214,6 +223,7 @@ const DEFAULT_SPORT_LABELS: Record<BenchmarkSportSourceId, string> = {
   gavang: 'Gà Vàng',
   sutbong: 'Sút Bóng',
   xoilac: 'Xôi Lạc',
+  sportxz: 'SportXZ HD',
   fast: 'Quốc tế FAST',
 };
 
@@ -484,6 +494,7 @@ export async function saveMovieSpeedTelemetry(
 export function buildDefaultSportSpeedTelemetry(now = Date.now()): SportSpeedTelemetryDoc {
   const defaultScores: Record<BenchmarkSportSourceId, number> = {
     cola: 88,
+    sportxz: 87,
     sutbong: 85,
     xoiche: 83,
     fast: 86,
@@ -1322,6 +1333,38 @@ const SOURCE_SPECS: SourceCandidateSpec[] = [
       if (!hasFingerprint) return { ok: false, reason: 'missing_sutbong_fingerprint' };
       const origin = normalizeOriginUrl(finalUrl);
       return { ok: true, url: origin, webUrl: origin };
+    },
+  },
+  {
+    id: 'sportxz',
+    kind: 'football',
+    label: 'SportXZ HD',
+    defaultUrl: 'https://sportxz.fun',
+    defaultWebUrl: 'https://sportxz.fun',
+    defaultApiUrl: 'https://sportxz.fun',
+    probePath: '/api/events',
+    acceptHeader: 'application/json',
+    candidates: [
+      'https://sportxz.fun',
+      'https://sportxz.bond',
+    ],
+    hintRegex: /^sportxz[a-z0-9-]*\.[a-z]{2,10}$/i,
+    verify: (text, finalUrl) => {
+      try {
+        const json = JSON.parse(text);
+        const list = Array.isArray(json)
+          ? json
+          : Array.isArray(json?.events)
+          ? json.events
+          : Array.isArray(json?.events?.events)
+          ? json.events.events
+          : null;
+        if (Array.isArray(list)) {
+          const origin = normalizeOriginUrl(finalUrl);
+          return { ok: true, url: origin, webUrl: origin, apiUrl: origin };
+        }
+      } catch {}
+      return { ok: false, reason: 'invalid_sportxz_json' };
     },
   },
 ];

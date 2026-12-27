@@ -165,7 +165,14 @@ export interface TvPingResult {
   reason?: string;
 }
 
-export type FootballSourceId = 'cola' | 'xoiche' | 'gavang' | 'xoilac' | 'sutbong' | 'fast';
+export type FootballSourceId =
+  | 'cola'
+  | 'xoiche'
+  | 'gavang'
+  | 'xoilac'
+  | 'sutbong'
+  | 'sportxz'
+  | 'fast';
 
 export interface FootballStreamOption {
   id: string;
@@ -175,6 +182,8 @@ export interface FootballStreamOption {
   referer?: string;
   needsProxy: boolean;
   isHls: boolean;
+  isDash?: boolean;
+  clearKey?: string;
   cdn?: string;
 }
 

@@ -48,7 +48,7 @@ export async function onRequestGet(context: any) {
   const { env } = context;
 
   const cache = (caches as any).default;
-  const cacheKey = new Request('https://carhub-health.internal/v7');
+  const cacheKey = new Request('https://carhub-health.internal/v8');
   if (cache) {
     try {
       const hit = await cache.match(cacheKey);
@@ -71,6 +71,7 @@ export async function onRequestGet(context: any) {
   const colaApi = (s.cola.apiUrl || 'https://api.cltvlv.com').replace(/\/+$/, '');
   const xoicheApi = (s.xoiche.apiUrl || s.xoiche.url || 'https://xoiche.live').replace(/\/+$/, '');
   const sutbongApi = s.sutbong.apiUrl || 'https://biz.vnres.co/api/live/livingRoom';
+  const sportxzApi = (s.sportxz?.apiUrl || s.sportxz?.url || 'https://sportxz.fun').replace(/\/+$/, '');
 
   const checks = await Promise.all([
     pingUpstream('note8-relay', 'https://music.nguyendong.cv/api/health'),
@@ -88,6 +89,10 @@ export async function onRequestGet(context: any) {
       Origin: xoicheApi,
     }),
     pingUpstream('sutbong', sutbongApi),
+    pingUpstream('sportxz', `${sportxzApi}/api/events`, 4500, {
+      Referer: `${sportxzApi}/`,
+      Origin: sportxzApi,
+    }),
     pingUpstream(
       'fast-sports',
       FREE_GLOBAL_SPORTS_CHANNELS[0]?.mirrors[0] || 'https://bein-xtra-bein.amagi.tv/playlist.m3u8'

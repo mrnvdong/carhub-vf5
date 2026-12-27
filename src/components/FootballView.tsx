@@ -52,6 +52,33 @@ function supportsNativeHls(video: HTMLVideoElement | null): boolean {
   );
 }
 
+function parseFootballClearKeys(rawKey?: string): Record<string, string> | null {
+  if (!rawKey) return null;
+  const trimmed = rawKey.trim();
+  const m = trimmed.match(/^([0-9a-fA-F]{16,64}):([0-9a-fA-F]{16,64})$/);
+  if (m) {
+    return { [m[1].toLowerCase()]: m[2].toLowerCase() };
+  }
+  return null;
+}
+
+function prefersClearHlsOnBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const isIosLike =
+    /iPad|iPhone|iPod/.test(ua) ||
+    (navigator.platform === 'MacIntel' && (navigator as any).maxTouchPoints > 1);
+  if (isIosLike) return true;
+  return typeof navigator.requestMediaKeySystemAccess !== 'function';
+}
+
+function pickBestInitialStreamIndex(list: FootballStreamOption[]): number {
+  if (!Array.isArray(list) || list.length === 0) return 0;
+  if (!prefersClearHlsOnBrowser()) return 0;
+  const hlsIdx = list.findIndex((s) => !s.isDash && !s.clearKey && !/\.mpd(\?|#|$)/i.test(s.url));
+  return hlsIdx >= 0 ? hlsIdx : 0;
+}
+
 const TeamCrest: React.FC<{
   src: string;
   name: string;
@@ -134,6 +161,7 @@ export const FootballView: React.FC<FootballViewProps> = ({
   const stageBoxRef = useRef<HTMLDivElement | null>(null);
   const lastTapRef = useRef<number>(0);
   const hlsRef = useRef<any>(null);
+  const shakaRef = useRef<any>(null);
   const listAbortRef = useRef<AbortController | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
   const isCleaningUpRef = useRef<boolean>(false);
@@ -287,15 +315,17 @@ export const FootballView: React.FC<FootballViewProps> = ({
 
     const preloaded = match.streams && match.streams.length > 0 ? match.streams : [];
     if (preloaded.length > 0) {
+      const initIdx = pickBestInitialStreamIndex(preloaded);
       setStreams(preloaded);
-      setUseProxy(Boolean(preloaded[0].needsProxy));
+      setActiveStreamIdx(initIdx);
+      setUseProxy(Boolean(preloaded[initIdx]?.needsProxy));
       setIsResolvingStreams(false);
     } else {
       setStreams([]);
       setIsResolvingStreams(true);
     }
 
-    // Luôn gọi /api/football?action=streams để lấy token tươi nhất (hoặc resolve Gà Vàng / Xôi Lạc)
+    // Luôn gọi /api/football?action=streams để lấy token tươi nhất (hoặc resolve Gà Vàng / Xôi Lạc / SportXZ)
     resolveFootballStreams(match, ctrl.signal).then(({ streams: resolved, error }) => {
       if (ctrl.signal.aborted) return;
       setIsResolvingStreams(false);
@@ -305,8 +335,9 @@ export const FootballView: React.FC<FootballViewProps> = ({
           if (cur.length > 0 && resolved[0].url === cur[0].url && resolved.length === cur.length) {
             return cur;
           }
-          setActiveStreamIdx(0);
-          setUseProxy(Boolean(resolved[0].needsProxy));
+          const initIdx = pickBestInitialStreamIndex(resolved);
+          setActiveStreamIdx(initIdx);
+          setUseProxy(Boolean(resolved[initIdx]?.needsProxy));
           return resolved;
         });
         setPlayError(null);
@@ -337,7 +368,7 @@ export const FootballView: React.FC<FootballViewProps> = ({
 
   const activeStream: FootballStreamOption | null = streams[activeStreamIdx] || null;
 
-  // Dọn sạch hls.js & video element (KHÔNG gọi v.load() sau removeAttribute('src') để tránh Safari bắn onError giả)
+  // Dọn sạch hls.js, Shaka Player & video element (KHÔNG gọi v.load() sau removeAttribute('src') để tránh Safari bắn onError giả)
   const cleanupPlayer = useCallback(() => {
     isCleaningUpRef.current = true;
     playSeqRef.current += 1;
@@ -346,6 +377,12 @@ export const FootballView: React.FC<FootballViewProps> = ({
         hlsRef.current.destroy();
       } catch {}
       hlsRef.current = null;
+    }
+    if (shakaRef.current) {
+      try {
+        shakaRef.current.destroy();
+      } catch {}
+      shakaRef.current = null;
     }
     const v = videoRef.current;
     if (v) {
@@ -439,6 +476,77 @@ export const FootballView: React.FC<FootballViewProps> = ({
     };
 
     const startPlayback = async () => {
+      const isDashStream =
+        Boolean(activeStream.isDash) || /\.mpd(\?|#|$)/i.test(activeStream.url);
+
+      if (isDashStream) {
+        try {
+          const shakaMod: any = await import('shaka-player');
+          if (cancelled || playSeqRef.current !== mySeq) return;
+          const shaka = shakaMod.default || shakaMod;
+          if (shaka?.polyfill?.installAll) shaka.polyfill.installAll();
+
+          if (!shaka?.Player?.isBrowserSupported?.()) {
+            onFatalFail();
+            return;
+          }
+
+          const player = new shaka.Player();
+          await player.attach(video);
+          if (cancelled || playSeqRef.current !== mySeq) {
+            try {
+              await player.destroy();
+            } catch {}
+            return;
+          }
+          shakaRef.current = player;
+
+          const clearKeys = parseFootballClearKeys(activeStream.clearKey);
+          player.configure({
+            streaming: {
+              retryParameters: {
+                maxAttempts: 3,
+                baseDelay: 700,
+                backoffFactor: 1.8,
+                timeout: 14000,
+              },
+              bufferingGoal: 18,
+              rebufferingGoal: 2,
+            },
+            ...(clearKeys ? { drm: { clearKeys } } : {}),
+          });
+
+          if (effectiveProxy) {
+            const netEngine = player.getNetworkingEngine?.();
+            netEngine?.registerRequestFilter?.((_type: any, request: any) => {
+              if (!Array.isArray(request?.uris)) return;
+              request.uris = request.uris.map((u: string) => {
+                if (u.startsWith('http://') || u.startsWith('https://')) {
+                  if (u.includes('/api/tv?')) return u;
+                  const params = new URLSearchParams({ action: 'proxy', url: u });
+                  if (activeStream.referer) params.set('ref', activeStream.referer);
+                  return `/api/tv?${params.toString()}`;
+                }
+                return u;
+              });
+            });
+          }
+
+          player.addEventListener('error', () => {
+            onFatalFail();
+          });
+
+          await player.load(playUrl);
+          if (cancelled || playSeqRef.current !== mySeq) return;
+          setIsBuffering(false);
+          video.play().catch(() => {});
+          return;
+        } catch {
+          onFatalFail();
+          return;
+        }
+      }
+
       if (supportsNativeHls(video)) {
         isCleaningUpRef.current = false;
         video.dataset.playSeq = String(mySeq);
@@ -777,6 +885,7 @@ export const FootballView: React.FC<FootballViewProps> = ({
               if (
                 isCleaningUpRef.current ||
                 hlsRef.current ||
+                shakaRef.current ||
                 !v ||
                 !v.getAttribute('src') ||
                 v.dataset.playSeq !== String(playSeqRef.current)
@@ -904,7 +1013,7 @@ export const FootballView: React.FC<FootballViewProps> = ({
               <div className="max-w-sm space-y-1">
                 <p className="text-base font-black text-white">Sẵn sàng lên sóng thể thao</p>
                 <p className="text-xs font-semibold text-slate-300 leading-relaxed">
-                  Tổng hợp trực tiếp 5 nguồn BLV Tiếng Việt &amp; 28 kênh Thể Thao Quốc Tế FAST 24/7 (FIFA+, beIN, DAZN, Red Bull).
+                  Tổng hợp trực tiếp 6 nguồn Bóng Đá &amp; Quốc Tế (Cola, Xôi Chè, Gà Vàng, Sút Bóng, Xôi Lạc, SportXZ HD) cùng 28 kênh FAST 24/7.
                   Chạm một trận hoặc kênh ở danh sách bên cạnh để phát ngay.
                 </p>
               </div>
@@ -916,7 +1025,8 @@ export const FootballView: React.FC<FootballViewProps> = ({
                 >
                   <Play className="w-4 h-4 fill-slate-950" />
                   <span>
-                    {displayedMatches[0].source === 'fast'
+                    {displayedMatches[0].source === 'fast' ||
+                    displayedMatches[0].watchId.startsWith('bouquet:')
                       ? `Xem ngay: ${displayedMatches[0].homeTeam}`
                       : `Xem ngay: ${displayedMatches[0].homeTeam} vs ${displayedMatches[0].awayTeam}`}
                   </span>
@@ -1252,7 +1362,7 @@ export const FootballView: React.FC<FootballViewProps> = ({
               <div className="h-full flex flex-col items-center justify-center gap-2 py-8 text-center">
                 <Loader2 className="w-7 h-7 text-emerald-500 animate-spin" />
                 <p className={`text-xs sm:text-sm font-bold ${theme.textSub}`}>
-                  Đang tải lịch thể thao 6 nguồn trực tiếp...
+                  Đang tải lịch thể thao 7 nguồn trực tiếp...
                 </p>
               </div>
             ) : listError && matches.length === 0 ? (
@@ -1294,7 +1404,7 @@ export const FootballView: React.FC<FootballViewProps> = ({
               displayedMatches.map((m) => {
                 const isSelected = activeMatch?.id === m.id;
                 const hasScore = m.homeScore !== null && m.awayScore !== null;
-                const isFastChannel = m.source === 'fast';
+                const isFastChannel = m.source === 'fast' || m.watchId.startsWith('bouquet:');
                 return (
                   <button
                     key={m.id}

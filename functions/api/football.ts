@@ -27,15 +27,31 @@ import {
   type SportSpeedTelemetryDoc,
 } from '../_lib/sourceScanner';
 
-export type FootballSourceId = 'cola' | 'xoiche' | 'gavang' | 'xoilac' | 'sutbong' | 'fast';
+export type FootballSourceId =
+  | 'cola'
+  | 'xoiche'
+  | 'gavang'
+  | 'xoilac'
+  | 'sutbong'
+  | 'sportxz'
+  | 'fast';
 
-const FOOTBALL_SOURCE_IDS: FootballSourceId[] = ['cola', 'xoiche', 'gavang', 'xoilac', 'sutbong', 'fast'];
+const FOOTBALL_SOURCE_IDS: FootballSourceId[] = [
+  'cola',
+  'xoiche',
+  'gavang',
+  'xoilac',
+  'sutbong',
+  'sportxz',
+  'fast',
+];
 const BLV_SOURCE_IDS: Array<Exclude<FootballSourceId, 'fast'>> = [
   'cola',
   'xoiche',
   'gavang',
   'xoilac',
   'sutbong',
+  'sportxz',
 ];
 
 interface FootballStreamOption {
@@ -46,6 +62,8 @@ interface FootballStreamOption {
   referer?: string;
   needsProxy: boolean;
   isHls: boolean;
+  isDash?: boolean;
+  clearKey?: string;
   cdn?: string;
 }
 
@@ -1442,6 +1460,471 @@ async function resolveSutBongStreams(
 }
 
 // =========================================================================
+// 6. SPORTXZ HD (https://sportxz.fun -> /api/events + /api/sky-sports + /api/channels)
+// =========================================================================
+const SPORTXZ_ENTRIES = ['https://sportxz.fun', 'https://sportxz.bond'];
+const SPORTXZ_GITHUB_EVENTS_URL =
+  'https://raw.githubusercontent.com/Roshavarma/cfy/main/api/events.json';
+
+function slugifySportXz(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function normSportXzTeamKey(raw: string): string {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/\b(fc|afc|cf|sc|united|utd|city|club)\b/g, (m) => (m === 'utd' ? 'united' : m))
+    .replace(/[^a-z0-9]+/g, '');
+}
+
+function normalizeSportXzLogo(raw: unknown, baseOrigin: string): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const skyMatch = trimmed.match(/^https?:\/\/e0\.365dm\.com\/football\/badges\/\d+\/(\d+)\.png/i);
+  if (skyMatch) {
+    return cleanLogoUrl(`${baseOrigin.replace(/\/+$/, '')}/api/badge?id=${skyMatch[1]}`);
+  }
+  return cleanLogoUrl(trimmed);
+}
+
+function parseSportXzTime(raw: unknown): { label: string; ts: number } {
+  const s = String(raw || '').trim();
+  if (!s) return { label: '', ts: 0 };
+  const iso = s.replace(
+    /^(\d{4})\/(\d{2})\/(\d{2})\s+(\d{2}:\d{2}:\d{2})\s+([+-]\d{2})(\d{2})$/,
+    '$1-$2-$3T$4$5:$6'
+  );
+  return formatVnIso(iso);
+}
+
+function parseSportXzPipeLink(rawLink: unknown): {
+  url: string;
+  referer?: string;
+  origin?: string;
+  userAgent?: string;
+} {
+  const raw = String(rawLink || '').trim();
+  if (!raw) return { url: '' };
+  const barIdx = raw.indexOf('|');
+  const url = (barIdx >= 0 ? raw.slice(0, barIdx) : raw).trim();
+  const headerPart = barIdx >= 0 ? raw.slice(barIdx + 1).trim() : '';
+  let referer: string | undefined;
+  let origin: string | undefined;
+  let userAgent: string | undefined;
+  if (headerPart) {
+    for (const seg of headerPart.split('&')) {
+      const eq = seg.indexOf('=');
+      if (eq <= 0) continue;
+      const k = seg.slice(0, eq).trim().toLowerCase();
+      let v = seg.slice(eq + 1).trim();
+      try {
+        v = decodeURIComponent(v);
+      } catch {}
+      if (!v) continue;
+      if (k === 'referer' || k === 'referrer') referer = v;
+      else if (k === 'origin') origin = v;
+      else if (k === 'user-agent' || k === 'useragent' || k === 'ua') userAgent = v;
+    }
+  }
+  return { url, referer, origin, userAgent };
+}
+
+function sportXzNeedsProxy(targetUrl: string, customReferer?: string): boolean {
+  if (/^http:\/\//i.test(targetUrl)) return true;
+  if (customReferer && isSafePublicHttpUrl(customReferer)) return true;
+  try {
+    const host = new URL(targetUrl).hostname.toLowerCase();
+    if (
+      host.endsWith('aiv-cdn.net') ||
+      host.endsWith('3qsdn.com') ||
+      host.endsWith('cloudfront.net') ||
+      host.endsWith('akamaized.net') ||
+      host.endsWith('akamaihd.net') ||
+      host.endsWith('fastly.net')
+    ) {
+      return false;
+    }
+  } catch {}
+  return true;
+}
+
+function buildSportXzStream(
+  idx: number,
+  prefix: string,
+  titleRaw: unknown,
+  linkRaw: unknown,
+  clearKeyRaw: unknown,
+  typeRaw: unknown,
+  baseOrigin: string
+): { option: FootballStreamOption; rank: number } | null {
+  const { url, referer, userAgent } = parseSportXzPipeLink(linkRaw);
+  if (!isSafePublicHttpUrl(url)) return null;
+  const numType = Number(typeRaw);
+  const isDash = numType === 7 || /\.mpd(\?|#|$)/i.test(url);
+  const isDirectM3u8 = !isDash && /\.m3u8(\?|#|$)/i.test(url);
+  const isDynamicHls = !isDash && !isDirectM3u8 && (numType === 0 || /\/playlist\/|\/load-playlist/i.test(url));
+  const isHls = isDirectM3u8 || isDynamicHls;
+  if (!isDash && !isHls) return null;
+
+  const ckTrim = typeof clearKeyRaw === 'string' ? clearKeyRaw.trim() : '';
+  const clearKey = /^[0-9a-fA-F]{16,64}:[0-9a-fA-F]{16,64}$/.test(ckTrim)
+    ? ckTrim.toLowerCase()
+    : undefined;
+  const needsProxy = sportXzNeedsProxy(url, referer);
+  const effectiveRef =
+    referer && isSafePublicHttpUrl(referer) ? referer : `${baseOrigin.replace(/\/+$/, '')}/`;
+  const cleanTitle = decodeEntities(String(titleRaw || '').trim()) || `Server ${idx}`;
+  const suffix = isDash ? 'DASH HD' : 'HLS';
+  const label = cleanTitle.toUpperCase().includes(suffix) ? cleanTitle : `${cleanTitle} (${suffix})`;
+
+  const rank = !needsProxy && isDirectM3u8 ? 0 : !needsProxy && isDash ? 1 : isDirectM3u8 ? 2 : isDash ? 3 : 4;
+  return {
+    rank,
+    option: {
+      id: `${prefix}_${idx}`,
+      label,
+      url,
+      proxyUrl: buildProxyUrl(url, effectiveRef, userAgent || DEFAULT_UA),
+      referer: effectiveRef,
+      needsProxy,
+      isHls,
+      ...(isDash ? { isDash: true } : {}),
+      ...(clearKey ? { clearKey } : {}),
+      cdn: 'SportXZ',
+    },
+  };
+}
+
+function unwrapSportXzEvents(parsed: any): any[] {
+  if (Array.isArray(parsed)) return parsed;
+  if (Array.isArray(parsed?.events)) return parsed.events;
+  if (Array.isArray(parsed?.events?.events)) return parsed.events.events;
+  return [];
+}
+
+async function fetchSportXzJson(
+  urls: string[],
+  refererOrigin: string,
+  timeoutMs = 5500
+): Promise<{ json: any; origin: string }> {
+  let lastErr: unknown = null;
+  for (const u of urls) {
+    try {
+      const { response, finalUrl } = await safeFetchExternal(
+        u,
+        {
+          headers: {
+            'User-Agent': DEFAULT_UA,
+            Accept: 'application/json',
+            Referer: `${refererOrigin}/`,
+            Origin: refererOrigin,
+          },
+          signal: AbortSignal.timeout(timeoutMs),
+        },
+        4
+      );
+      if (!response.ok) {
+        try {
+          await response.body?.cancel();
+        } catch {}
+        lastErr = new Error(`HTTP ${response.status}`);
+        continue;
+      }
+      const read = await readTextLimited(response, 1.5 * 1024 * 1024);
+      if (!read.ok) {
+        lastErr = new Error(read.error);
+        continue;
+      }
+      const json = JSON.parse(read.text);
+      const resolvedOrigin = u.includes('githubusercontent.com')
+        ? refererOrigin
+        : new URL(finalUrl || u).origin;
+      return { json, origin: resolvedOrigin };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('SportXZ unavailable');
+}
+
+async function fetchSportXzMatches(entry?: SourceEntry): Promise<FootballMatch[]> {
+  const baseEntries = entry ? buildSourceEntriesForFallback(entry, SPORTXZ_ENTRIES) : SPORTXZ_ENTRIES;
+  const primaryOrigin = entry ? entryOrigin(entry, SPORTXZ_ENTRIES[0]) : SPORTXZ_ENTRIES[0];
+  const eventUrls = [
+    ...baseEntries.map((b) => `${b.replace(/\/+$/, '')}/api/events`),
+    SPORTXZ_GITHUB_EVENTS_URL,
+  ];
+  const channelUrls = baseEntries.map((b) => `${b.replace(/\/+$/, '')}/api/channels`);
+  const skyUrls = baseEntries.map((b) => `${b.replace(/\/+$/, '')}/api/sky-sports`);
+
+  const [eventsRes, channelsRes, skyRes] = await Promise.allSettled([
+    fetchSportXzJson(eventUrls, primaryOrigin, 6000),
+    fetchSportXzJson(channelUrls, primaryOrigin, 4500),
+    fetchSportXzJson(skyUrls, primaryOrigin, 3800),
+  ]);
+
+  if (eventsRes.status !== 'fulfilled' && channelsRes.status !== 'fulfilled') {
+    throw eventsRes.status === 'rejected' && eventsRes.reason instanceof Error
+      ? eventsRes.reason
+      : new Error('SportXZ unavailable');
+  }
+
+  const activeOrigin =
+    eventsRes.status === 'fulfilled'
+      ? eventsRes.value.origin
+      : channelsRes.status === 'fulfilled'
+      ? channelsRes.value.origin
+      : primaryOrigin;
+
+  const skyMap = new Map<
+    string,
+    { homeScore: number | null; awayScore: number | null; isLive: boolean; homeBadge: string; awayBadge: string }
+  >();
+  if (skyRes.status === 'fulfilled' && Array.isArray(skyRes.value.json)) {
+    for (const item of skyRes.value.json) {
+      const m = item?.match || item;
+      const hName = String(m?.teams?.home?.name?.full || m?.teams?.home?.name?.short || '');
+      const aName = String(m?.teams?.away?.name?.full || m?.teams?.away?.name?.short || '');
+      const hk = normSportXzTeamKey(hName);
+      const ak = normSportXzTeamKey(aName);
+      if (!hk || !ak) continue;
+      const hsRaw = m?.teams?.home?.score?.current;
+      const asRaw = m?.teams?.away?.score?.current;
+      skyMap.set(`${hk}::${ak}`, {
+        homeScore: typeof hsRaw === 'number' ? hsRaw : Number.isFinite(Number(hsRaw)) && hsRaw !== null && hsRaw !== '' ? Number(hsRaw) : null,
+        awayScore: typeof asRaw === 'number' ? asRaw : Number.isFinite(Number(asRaw)) && asRaw !== null && asRaw !== '' ? Number(asRaw) : null,
+        isLive: Boolean(m?.isInPlay),
+        homeBadge: normalizeSportXzLogo(m?.teams?.home?.badge, activeOrigin),
+        awayBadge: normalizeSportXzLogo(m?.teams?.away?.badge, activeOrigin),
+      });
+    }
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const out: FootballMatch[] = [];
+
+  if (eventsRes.status === 'fulfilled') {
+    const events = unwrapSportXzEvents(eventsRes.value.json);
+    for (const evt of events) {
+      const id = String(evt?.id ?? '').trim();
+      if (!id) continue;
+      const info = evt?.eventInfo || {};
+      const cat = String(evt?.cat || info?.eventCat || '').trim();
+      const catLower = cat.toLowerCase();
+      const isFootball =
+        (catLower.includes('football') && !catLower.includes('american')) ||
+        catLower.includes('soccer');
+      const statusStr = String(info?.Status || '').trim().toLowerCase();
+      const { label: kickoffTime, ts: kickoffTs } = parseSportXzTime(info?.startTime);
+      const { ts: endTs } = parseSportXzTime(info?.endTime);
+      const inLiveWindow =
+        kickoffTs > 0 && nowSec >= kickoffTs - 5 * 60 && (endTs > 0 ? nowSec <= endTs + 20 * 60 : nowSec <= kickoffTs + 3 * 3600);
+      const isLive = statusStr === 'live' || inLiveWindow;
+      const isHot = String(info?.isHot || '0') === '1';
+
+      if (!isFootball && !isLive && !isHot) continue;
+      if (endTs > 0 && nowSec > endTs + 45 * 60 && statusStr !== 'live') continue;
+
+      let homeTeam = decodeEntities(String(info?.teamA || '').trim());
+      let awayTeam = decodeEntities(String(info?.teamB || '').trim());
+      const rawTitle = decodeEntities(String(evt?.title || '').trim());
+      if ((!homeTeam || !awayTeam) && rawTitle.includes(' vs ')) {
+        const [h, a] = rawTitle.split(/\s+vs\s+/i);
+        homeTeam = homeTeam || (h || '').trim();
+        awayTeam = awayTeam || (a || '').trim();
+      }
+      if (!homeTeam) homeTeam = rawTitle || 'SportXZ Live';
+      if (!awayTeam) awayTeam = cat || 'Trực tiếp';
+
+      const rankedStreams: Array<{ option: FootballStreamOption; rank: number }> = [];
+      const chData = Array.isArray(evt?.channels_data) ? evt.channels_data : [];
+      for (let i = 0; i < chData.length; i++) {
+        const ch = chData[i];
+        const built = buildSportXzStream(
+          i + 1,
+          `sx_${id}`,
+          ch?.title,
+          ch?.link,
+          ch?.api,
+          ch?.type,
+          activeOrigin
+        );
+        if (built) rankedStreams.push(built);
+      }
+      rankedStreams.sort((a, b) => a.rank - b.rank);
+      const streams = dedupeStreams(rankedStreams.map((r) => r.option));
+
+      const sky = skyMap.get(`${normSportXzTeamKey(homeTeam)}::${normSportXzTeamKey(awayTeam)}`);
+      const homeLogo =
+        normalizeSportXzLogo(info?.teamAFlag, activeOrigin) || sky?.homeBadge || normalizeSportXzLogo(evt?.image, activeOrigin);
+      const awayLogo =
+        normalizeSportXzLogo(info?.teamBFlag, activeOrigin) || sky?.awayBadge || '';
+      const leagueRaw = decodeEntities(String(info?.eventName || cat || 'SportXZ HD'));
+      const league = !isFootball && cat && !leagueRaw.toLowerCase().includes(catLower)
+        ? `${cat} • ${leagueRaw}`
+        : leagueRaw;
+
+      const broadcasterNames = streams
+        .slice(0, 3)
+        .map((s) => s.label.replace(/\s*\((?:DASH HD|HLS)\)\s*$/i, '').replace(/\s*-\s*AQ$/i, '').trim())
+        .filter(Boolean);
+
+      out.push({
+        id: `sportxz:event:${id}`,
+        source: 'sportxz',
+        sourceLabel: 'SportXZ',
+        watchId: `event:${id}`,
+        homeTeam,
+        awayTeam,
+        homeLogo,
+        awayLogo,
+        homeScore: sky?.homeScore ?? null,
+        awayScore: sky?.awayScore ?? null,
+        league,
+        kickoffTime,
+        kickoffTs,
+        matchMinute: isLive || sky?.isLive ? 'LIVE HD' : '',
+        isLive: isLive || Boolean(sky?.isLive),
+        isHot,
+        blvNames: broadcasterNames,
+        streamCount: streams.length,
+        streams: streams.length > 0 ? streams : undefined,
+      });
+    }
+  }
+
+  if (channelsRes.status === 'fulfilled' && Array.isArray(channelsRes.value.json)) {
+    for (const group of channelsRes.value.json) {
+      const groupName = decodeEntities(String(group?.name || '').trim());
+      const slug = slugifySportXz(groupName);
+      if (!groupName || !slug) continue;
+      const rawChs = Array.isArray(group?.channels) ? group.channels : [];
+      const rankedStreams: Array<{ option: FootballStreamOption; rank: number }> = [];
+      for (let i = 0; i < rawChs.length; i++) {
+        const d = rawChs[i]?.data || rawChs[i];
+        const k1 = String(d?.k1 || '').trim();
+        const k2 = String(d?.k2 || '').trim();
+        const ck = k1 && k2 ? `${k1}:${k2}` : '';
+        const url = String(d?.url || '').trim();
+        const typeGuess = /\.mpd(\?|#|$)/i.test(url) ? 7 : 0;
+        const built = buildSportXzStream(
+          i + 1,
+          `sxb_${slug}`,
+          d?.name || `${groupName} ${i + 1}`,
+          url,
+          ck,
+          typeGuess,
+          activeOrigin
+        );
+        if (built) rankedStreams.push(built);
+      }
+      rankedStreams.sort((a, b) => a.rank - b.rank);
+      const streams = dedupeStreams(rankedStreams.map((r) => r.option));
+      if (streams.length === 0) continue;
+
+      const previewNames = streams
+        .slice(0, 3)
+        .map((s) => s.label.replace(/\s*\((?:DASH HD|HLS)\)\s*$/i, ''))
+        .join(' • ');
+
+      out.push({
+        id: `sportxz:bouquet:${slug}`,
+        source: 'sportxz',
+        sourceLabel: 'SportXZ',
+        watchId: `bouquet:${slug}`,
+        homeTeam: `${groupName} (${streams.length} kênh)`,
+        awayTeam: previewNames || 'Trực tiếp Thể Thao Quốc Tế 24/7',
+        homeLogo: normalizeSportXzLogo(group?.logo, activeOrigin),
+        awayLogo: '',
+        homeScore: null,
+        awayScore: null,
+        league: 'Kênh Thể Thao Quốc Tế 24/7',
+        kickoffTime: '24/7',
+        kickoffTs: 0,
+        matchMinute: '24/7 HD',
+        isLive: true,
+        isHot: /tnt|bein|la liga|premier|espn|fox/i.test(groupName),
+        blvNames: [`${streams.length} kênh HD`],
+        streamCount: streams.length,
+        streams,
+      });
+    }
+  }
+
+  return out;
+}
+
+async function resolveSportXzStreams(
+  watchId: string,
+  entry?: SourceEntry
+): Promise<FootballStreamOption[]> {
+  const baseEntries = entry ? buildSourceEntriesForFallback(entry, SPORTXZ_ENTRIES) : SPORTXZ_ENTRIES;
+  const primaryOrigin = entry ? entryOrigin(entry, SPORTXZ_ENTRIES[0]) : SPORTXZ_ENTRIES[0];
+
+  if (watchId.startsWith('bouquet:')) {
+    const targetSlug = watchId.slice('bouquet:'.length).trim().toLowerCase();
+    const channelUrls = baseEntries.map((b) => `${b.replace(/\/+$/, '')}/api/channels`);
+    const { json, origin } = await fetchSportXzJson(channelUrls, primaryOrigin, 5500);
+    if (!Array.isArray(json)) return [];
+    const group = json.find((g: any) => slugifySportXz(g?.name || '') === targetSlug);
+    if (!group || !Array.isArray(group?.channels)) return [];
+    const ranked: Array<{ option: FootballStreamOption; rank: number }> = [];
+    for (let i = 0; i < group.channels.length; i++) {
+      const d = group.channels[i]?.data || group.channels[i];
+      const k1 = String(d?.k1 || '').trim();
+      const k2 = String(d?.k2 || '').trim();
+      const ck = k1 && k2 ? `${k1}:${k2}` : '';
+      const url = String(d?.url || '').trim();
+      const built = buildSportXzStream(
+        i + 1,
+        `sxb_${targetSlug}`,
+        d?.name || `${group.name} ${i + 1}`,
+        url,
+        ck,
+        /\.mpd(\?|#|$)/i.test(url) ? 7 : 0,
+        origin
+      );
+      if (built) ranked.push(built);
+    }
+    ranked.sort((a, b) => a.rank - b.rank);
+    return dedupeStreams(ranked.map((r) => r.option));
+  }
+
+  const eventId = watchId.replace(/^event:/i, '').trim();
+  if (!eventId) return [];
+  const eventUrls = [
+    ...baseEntries.map((b) => `${b.replace(/\/+$/, '')}/api/events`),
+    SPORTXZ_GITHUB_EVENTS_URL,
+  ];
+  const { json, origin } = await fetchSportXzJson(eventUrls, primaryOrigin, 6000);
+  const events = unwrapSportXzEvents(json);
+  const found = events.find((e: any) => String(e?.id ?? '').trim() === eventId);
+  if (!found || !Array.isArray(found?.channels_data)) return [];
+
+  const ranked: Array<{ option: FootballStreamOption; rank: number }> = [];
+  for (let i = 0; i < found.channels_data.length; i++) {
+    const ch = found.channels_data[i];
+    const built = buildSportXzStream(
+      i + 1,
+      `sx_${eventId}`,
+      ch?.title,
+      ch?.link,
+      ch?.api,
+      ch?.type,
+      origin
+    );
+    if (built) ranked.push(built);
+  }
+  ranked.sort((a, b) => a.rank - b.rank);
+  return dedupeStreams(ranked.map((r) => r.option));
+}
+
+// =========================================================================
 // SORT & HANDLER
 // =========================================================================
 function sortMatches(
@@ -1517,7 +2000,7 @@ export async function onRequestGet(context: any) {
       sportSpeed.measuredBy === 'note8-vn' ? sportSpeed.ranking.slice(0, 4).join('-') : 'def';
     const cache = (caches as any).default;
     const cacheKey = new Request(
-      `https://carhub-football.internal/v5/matches?source=${source}&r=${rankSig}`
+      `https://carhub-football.internal/v6/matches?source=${source}&r=${rankSig}`
     );
 
     if (cache && !forceRefresh) {
@@ -1549,6 +2032,7 @@ export async function onRequestGet(context: any) {
       gavang: fetchGaVangMatches,
       xoilac: fetchXoiLacMatches,
       sutbong: fetchSutBongMatches,
+      sportxz: fetchSportXzMatches,
     };
 
     const settled = await Promise.allSettled(
@@ -1653,6 +2137,7 @@ export async function onRequestGet(context: any) {
           const healedChanged = entry.url !== initialEntry.url;
           if (source === 'cola') return resolveColaStreams(watchId, entry);
           if (source === 'xoiche') return resolveXoiCheStreams(watchId, entry);
+          if (source === 'sportxz') return resolveSportXzStreams(watchId, entry);
           if (source === 'gavang') return resolveGaVangStreams(watchId, entry, healedChanged);
           if (source === 'xoilac') return resolveXoiLacStreams(watchId, entry, healedChanged);
           return resolveSutBongStreams(watchId, entry, healedChanged);
