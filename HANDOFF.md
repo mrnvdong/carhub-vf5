@@ -1,8 +1,11 @@
 # HANDOFF — CarHub VF5 (`car.nguyendong.cv` / `carhub-vf5.pages.dev`)
 
 ## 1. Trạng thái hiện tại
-- **Cập nhật:** 2026-12-27 (**v10.4.0 — Tích hợp nguồn thể thao `SportXZ HD` (`https://sportxz.fun/`, mirror `https://sportxz.bond`) nâng hệ thống lên `11/11` nguồn quản lý + Hỗ trợ phát trực tiếp MPEG-DASH `.mpd` ClearKey DRM qua Shaka Player & HLS `.m3u8` + 15 cụm kênh Thể Thao Quốc Tế 24/7**) · **Kiểm thử:** **`27/27` Unit Tests PASS** + `tsc && vite build` sạch (`5.47s`).
-- **Chờ deploy Cloudflare Edge (`carhub-edge-domain` + `carhub-vf5` Pages):** Token OAuth Wrangler trên Mac/Note 8 đang hết hạn (`400 Bad Request`). Chỉ cần chạy `npx wrangler login` 1 lần rồi chạy 2 lệnh deploy bên dưới để kích hoạt live `SportXZ HD` trên `https://car.nguyendong.cv`.
+- **Cập nhật:** 2026-12-27 (**v10.4.0 — ĐÃ DEPLOY LIVE TRÊN `https://car.nguyendong.cv` (`11/11` nguồn khỏe) — Tích hợp nguồn thể thao `SportXZ HD` (`https://sportxz.fun/`, mirror `https://sportxz.bond`) + Hỗ trợ phát trực tiếp MPEG-DASH `.mpd` ClearKey DRM qua Shaka Player & HLS `.m3u8` + 15 cụm kênh Thể Thao Quốc Tế 24/7**) · **Kiểm thử:** **`27/27` Unit Tests PASS** + `tsc && vite build` sạch (`5.47s`).
+- **Trạng thái Production (`https://car.nguyendong.cv`):**
+  - `carhub-edge-domain` Worker: Version `defffe15-9956-400a-82f3-3cf35f144ee8` (`/api/sources` trả **`11/11` nguồn khỏe**, `sportxz: https://sportxz.fun`).
+  - `carhub-vf5` Pages: `https://7eefd8d6.carhub-vf5.pages.dev` (`/api/football?action=matches&source=sportxz` trả `200 OK` trực tiếp trận đấu & 15 cụm kênh 24/7).
+  - Deploy Cloudflare Edge thực hiện tự động qua phiên Wrangler hợp lệ trong chroot Note 8 (`/root/workspace/carhub-vf5`).
 
 ## 2. Đã hoàn thành (`v10.4.0` & `v10.3.2`)
 - **Tích hợp nguồn thể thao `SportXZ HD` (`https://sportxz.fun/`) toàn diện:**
